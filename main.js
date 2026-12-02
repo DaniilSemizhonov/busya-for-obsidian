@@ -866,6 +866,9 @@ class PublicationView extends import_obsidian3.ItemView {
     const controls = parent.createDiv("otp-controls");
     const errors = parent.createDiv();
     const send = action(controls, "\u041F\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0432 \u043E\u0442\u043B\u043E\u0436\u043A\u0443", async () => {
+      if (this.sending || !current()) return;
+      this.sending = true;
+      const api = this.api;
       send.disabled = true;
       errors.empty();
       try {
@@ -874,16 +877,17 @@ class PublicationView extends import_obsidian3.ItemView {
           throw new Error("\u0417\u0430\u043C\u0435\u0442\u043A\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C. \u0417\u0430\u043A\u0440\u043E\u0439\u0442\u0435 \u043E\u043A\u043D\u043E \u0438 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u0440\u0435\u0434\u043F\u0440\u043E\u0441\u043C\u043E\u0442\u0440 \u0437\u0430\u043D\u043E\u0432\u043E.");
         }
         if (!this.active || !send.isConnected) return;
-        const saved = await this.api.create(batch);
-        await this.remember(saved);
-        const scheduled = await this.api.schedule(saved.id);
-        if (this.active) {
+        const saved = await api.create(batch);
+        await this.plugin.remember(saved, api.base);
+        const scheduled = await api.schedule(saved.id);
+        if (current()) {
           this.close();
           new StatusDialog(this.app, this.api, [{ id: scheduled.id, path: batch.source_file, server: this.api.base }]).open();
         }
       } catch (error) {
         if (this.active) failure(errors, error);
       } finally {
+        this.sending = false;
         send.disabled = false;
       }
     }, true);
