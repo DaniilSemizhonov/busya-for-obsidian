@@ -322,3 +322,34 @@
 .is-mobile .otp-modal .modal-content { padding-bottom: max(var(--size-4-4), env(safe-area-inset-bottom)); }
 
 .busya-header {display:flex;align-items:center;gap:12px}.busya-header img {width:64px;height:64px;object-fit:contain}
+
+.view-content.otp-publisher {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.otp-publication-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--size-4-3);
+}
+.otp-publication-footer {
+  flex: none;
+  padding: var(--size-4-3);
+  padding-bottom: max(var(--size-4-3), env(safe-area-inset-bottom));
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+.otp-publication-footer button { margin-top: var(--size-4-1); }
+.otp-publisher [aria-invalid="true"] { outline: 2px solid var(--text-error); }
+.otp-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
+  align-items: center;
+  gap: var(--size-2-2);
+  margin-bottom: var(--size-2-2);
+}
+.otp-option input[type="text"] { min-width: 0; width: 100%; }
+.otp-option button { padding-inline: var(--size-2-2); }

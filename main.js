@@ -539,6 +539,23 @@ class PublicationView extends import_obsidian3.ItemView {
     this.plugin = plugin;
     this.images = [];
   }
+  onOpen() {
+    this.registerEvent(this.app.vault.on("modify", file => {
+      if (this.active && file === this.file && !this.finished) this.reloadSource();
+    }));
+  }
+  reloadSource() {
+    if (this.sending) {
+      this.reloadPending = true;
+      return;
+    }
+    const generation = ++this.generation;
+    clearTimeout(this.timer);
+    clearTimeout(this.sourceTimer);
+    this.ready = null;
+    if (this.sendButton) this.sendButton.disabled = true;
+    this.sourceTimer = setTimeout(() => void this.load(generation), 350);
+  }
   getViewType() { return PUBLICATIONS; }
   getDisplayText() { return "Публикации"; }
   getIcon() { return "send"; }
@@ -548,12 +565,20 @@ class PublicationView extends import_obsidian3.ItemView {
     clearTimeout(this.timer);
     this.releaseImages();
     this.generation = (this.generation ?? 0) + 1;
+    clearTimeout(this.sourceTimer);
+    this.ready = null;
+    this.sendButton = null;
+    this.finished = false;
+    this.reloadPending = false;
+    this.captureSettings = null;
+    this.originalTasks = [];
+    this.panelTasks = [];
     this.sourceState = state;
     this.file = this.app.vault.getAbstractFileByPath(state.path ?? "");
     this.contentEl.empty();
-    this.contentEl.addClass("otp-dialog");
+    this.contentEl.addClass("otp-dialog", "otp-publisher");
     if (!this.file || this.file.extension !== "md") {
-      this.contentEl.createEl("p", {text: "Откройте заметку и нажмите «Публикации»."});
+      this.contentEl.createEl("p", {text: "Откройте заметку и выберите «Опубликовать в канал» в меню «⋯»."});
       return;
     }
     this.active = true;
@@ -568,6 +593,7 @@ class PublicationView extends import_obsidian3.ItemView {
   onClose() {
     this.active = false;
     this.generation++;
+    clearTimeout(this.sourceTimer);
     clearTimeout(this.timer);
     this.releaseImages();
     this.contentEl.empty();
@@ -577,7 +603,15 @@ class PublicationView extends import_obsidian3.ItemView {
     this.images = [];
   }
   async load(generation) {
-    const body = this.contentEl;
+    const settings = this.captureSettings?.();
+    this.releaseImages();
+    this.contentEl.empty();
+    const body = this.contentEl.createDiv("otp-publication-scroll");
+    this.body = body;
+    const footer = this.contentEl.createDiv("otp-publication-footer");
+    this.summary = footer.createDiv({cls: "otp-muted", attr: {"aria-live": "polite"}});
+    this.sendButton = action(footer, "Поставить в отложку", () => this.ready?.(), true);
+    this.sendButton.disabled = true;
     body.createEl("p", { text: this.file.path, cls: "otp-muted" });
     const loading = body.createEl("p", { text: "\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u044E \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u0438 \u0437\u0430\u043C\u0435\u0442\u043A\u0443\u2026" });
     try {
@@ -587,7 +621,7 @@ class PublicationView extends import_obsidian3.ItemView {
         throw new Error(status.status === "authorized" ? "\u041D\u0435\u0442 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0445 \u043A\u0430\u043D\u0430\u043B\u043E\u0432. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0451\u043D\u043D\u044B\u0435 ID \u043A\u0430\u043D\u0430\u043B\u043E\u0432 \u0438 \u043F\u0440\u0430\u0432\u0430 \u0430\u043A\u043A\u0430\u0443\u043D\u0442\u0430." : "Worker \u043F\u043E\u043A\u0430 \u043D\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u043B \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0438\u044E Telegram. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0435\u0433\u043E \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0432 Portainer.");
       }
       if (!this.active || generation !== this.generation) return;
-      const { parsed, markdown, warnings } = await prepareNote(this.app, this.file, this.api, this.minusError);
+      const { parsed, markdown, warnings } = await prepareNote(this.app, this.file, this.api, this.sourceState.minusError);
       if (!this.active || generation !== this.generation) return;
       for (const text of [...warnings, ...parsed.warnings.map(issueText)]) {
         body.createEl("p", { cls: "otp-muted", text });
@@ -596,18 +630,82 @@ class PublicationView extends import_obsidian3.ItemView {
         failure(body, new Error(parsed.errors.map(issueText).join("\n")));
         return;
       }
-      if (parsed.tasks.some((task) => "blocks" in task)) {
-        this.minusError = true;
+      const fresh = parsed.tasks;
+      const merged = structuredClone(fresh);
+      const conflicts = [];
+      const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+      let ambiguous = false;
+      for (const [index, original] of this.originalTasks.entries()) {
+        const panel = this.panelTasks[index];
+        if (same(panel, original)) continue;
+        const matches = fresh.filter(task => task.external_id === original.external_id);
+        let target = matches.length === 1 ? matches[0] : null;
+        if (!target && original.question) {
+          const byQuestion = fresh.filter(task => task.question === original.question);
+          if (byQuestion.length === 1) target = byQuestion[0];
+        }
+        // A renamed question changes its generated ID. Match it by position only
+        // when every other task is still in place and the task type agrees.
+        if (!target && fresh.length === this.originalTasks.length &&
+            ("question" in fresh[index]) === ("question" in original) &&
+            this.originalTasks.every((item, i) => i === index || item.external_id === fresh[i].external_id)) {
+          target = fresh[index];
+        }
+        if (!target) {
+          ambiguous = true;
+          break;
+        }
+        const position = fresh.indexOf(target);
+        const local = {...panel, external_id: target.external_id};
+        if (same({...original, external_id: target.external_id}, target) || same(local, target)) merged[position] = local;
+        else conflicts.push({position, local, target});
       }
-      this.form(channels, parsed.telegram, parsed.tasks, markdown);
+      const render = (tasks) => {
+        if (generation !== this.generation) return;
+        this.originalTasks = structuredClone(fresh);
+        this.panelTasks = tasks;
+        this.minusError = tasks.some(task => "blocks" in task);
+        this.form(channels, parsed.telegram, tasks, markdown, settings);
+      };
+      if (ambiguous) {
+        const box = body.createDiv("otp-card");
+        box.createEl("p", {text: "Состав заданий изменился. Выберите, какую подборку использовать для публикации."});
+        action(box, "Из заметки", () => { box.remove(); render(structuredClone(fresh)); });
+        action(box, "Из панели", () => {
+          box.remove();
+          // Keep the previous baseline when the note changed structurally.
+          this.minusError = this.panelTasks.some(task => "blocks" in task);
+          this.form(channels, parsed.telegram, this.panelTasks, markdown, settings);
+        });
+      } else if (conflicts.length) {
+        let remaining = conflicts.length;
+        for (const {position, local, target} of conflicts) {
+          const box = body.createDiv("otp-card");
+          box.createEl("strong", {text: `Задание ${position + 1} изменено в заметке и в панели`});
+          for (const [label, task] of [["Из заметки", target], ["Из панели", local]]) {
+            const details = box.createEl("details");
+            details.createEl("summary", {text: label});
+            details.createEl("pre", {text: [task.question ?? task.title, task.preamble, ...(task.options ?? []).map((v,i) => i === task.correct_index ? v + " ✓" : v), task.explanation, ...(task.blocks ?? []).map(v => typeof v === "string" ? v : JSON.stringify(v.rows)), task.code?.source].filter(Boolean).join("\n")});
+            action(box, "Использовать " + label.toLowerCase(), () => {
+              merged[position] = structuredClone(task);
+              box.remove();
+              if (--remaining === 0) render(merged);
+            });
+          }
+        }
+      } else render(merged);
     } catch (error) {
-      if (this.active && generation === this.generation) failure(body, error);
+      if (this.active && generation === this.generation) {
+        failure(body, error);
+        action(body, "Повторить", () => this.reloadSource());
+      }
     } finally {
       loading.remove();
     }
   }
-  form(channels, meta, tasks, markdown) {
-    const drafts = this.contentEl.createEl("details");
+  form(channels, meta, tasks, markdown, settings = {}) {
+    const fields = [];
+    const drafts = this.body.createEl("details");
     drafts.open = tasks.some((task) => "question" in task && (task.question.length > 255 || task.explanation.length > 200));
     drafts.createEl("summary", { text: `\u0421\u043E\u0441\u0442\u0430\u0432 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438 \xB7 ${tasks.length} \u0437\u0430\u0434\u0430\u043D\u0438\u0439 \xB7 \u043D\u0430\u0436\u043C\u0438\u0442\u0435, \u0447\u0442\u043E\u0431\u044B \u0438\u0437\u043C\u0435\u043D\u0438\u0442\u044C` });
     drafts.createEl("p", { text: this.minusError ? "\u0421\u0438\u043D\u0438\u0439 \u2014 \u0443\u0441\u043B\u043E\u0432\u0438\u0435, \u0444\u0438\u043E\u043B\u0435\u0442\u043E\u0432\u044B\u0439 \u2014 \u043A\u043E\u0434 \u043D\u0430 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0435. \u0417\u0435\u043B\u0451\u043D\u044B\u043C \u0432 \u0437\u0430\u043C\u0435\u0442\u043A\u0435 \u043E\u0442\u043C\u0435\u0447\u0435\u043D\u044B \u043E\u0442\u0432\u0435\u0442\u044B \u0434\u043B\u044F \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u043E\u0439 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438." : "\u0421\u0438\u043D\u0438\u0439 \u2014 \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u043F\u043E\u0441\u0442; \u0444\u0438\u043E\u043B\u0435\u0442\u043E\u0432\u044B\u0439 \u2014 \u0432\u0438\u043A\u0442\u043E\u0440\u0438\u043D\u0430; \u0437\u0435\u043B\u0451\u043D\u044B\u0439 \u2014 \u043F\u043E\u044F\u0441\u043D\u0435\u043D\u0438\u0435. \u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0437\u0434\u0435\u0441\u044C \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u044E\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0434\u043B\u044F \u044D\u0442\u043E\u0439 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0438.", cls: "otp-muted" });
@@ -638,6 +736,8 @@ class PublicationView extends import_obsidian3.ItemView {
         continue;
       }
       const card = drafts.createEl("details", { cls: "otp-card" });
+      const controls = {};
+      fields[index] = {card, controls};
       card.open = task.question.length > 255 || task.explanation.length > 200 || task.correct_index < 0;
       card.createEl("summary", { text: `\u0412\u043E\u043F\u0440\u043E\u0441 ${index + 1} \xB7 ${task.question.slice(0, 70)}${task.question.length > 70 ? "\u2026" : ""}` });
       for (const [key, label, limit, color] of [
@@ -648,6 +748,7 @@ class PublicationView extends import_obsidian3.ItemView {
         const field = labeled(card, label);
         field.addClass(`otp-source-${color}`);
         const input = field.createEl("textarea", { attr: { rows: key === "preamble" && task.preamble ? "5" : "3" } });
+        controls[key] = input;
         input.value = task[key] ?? "";
         const counter = field.createSpan();
         const update = () => {
@@ -662,27 +763,61 @@ class PublicationView extends import_obsidian3.ItemView {
         });
         update();
       }
-      const options = labeled(card, "\u0412\u0430\u0440\u0438\u0430\u043D\u0442\u044B \u043E\u0442\u0432\u0435\u0442\u043E\u0432 \xB7 \u043E\u0434\u0438\u043D \u043D\u0430 \u0441\u0442\u0440\u043E\u043A\u0443").createEl("textarea", { attr: { rows: "4" } });
-      options.value = task.options.join("\n");
-      options.addEventListener("input", () => {
-        task.options = options.value.split("\n").map((value) => value.trim());
-      });
-      const correct = labeled(card, "\u041D\u043E\u043C\u0435\u0440 \u043F\u0440\u0430\u0432\u0438\u043B\u044C\u043D\u043E\u0433\u043E \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u0430").createEl("input", { type: "number", value: String(task.correct_index + 1), attr: { min: "1" } });
-      correct.addEventListener("input", () => {
-        task.correct_index = correct.valueAsNumber - 1;
-      });
+      const options = card.createDiv("otp-options");
+      controls.options = options;
+      const drawOptions = () => {
+        options.empty();
+        options.createEl("p", {text: "Варианты ответа · отметьте правильный"});
+        const rows = task.options.map((value, i) => ({value, correct: i === task.correct_index}));
+        const commit = () => {
+          task.options = rows.map(row => row.value);
+          task.correct_index = rows.findIndex(row => row.correct);
+          drawOptions();
+          update();
+        };
+        rows.forEach((row, i) => {
+          const line = options.createDiv("otp-option");
+          const radio = line.createEl("input", {type: "radio", attr: {"aria-label": `Правильный вариант ${i + 1}`}});
+          radio.name = "busya-correct-" + index;
+          radio.checked = row.correct;
+          radio.onchange = () => {
+            rows.forEach(item => item.correct = item === row);
+            task.correct_index = i;
+          };
+          const input = line.createEl("input", {type: "text", value: row.value, attr: {"aria-label": `Вариант ${i + 1}`}});
+          input.oninput = () => task.options[i] = row.value = input.value.trim();
+          for (const [glyph, delta] of [["↑", -1], ["↓", 1]]) {
+            const move = action(line, glyph, () => {
+              [rows[i], rows[i + delta]] = [rows[i + delta], rows[i]];
+              commit();
+            });
+            move.setAttribute("aria-label", delta < 0 ? "Переместить выше" : "Переместить ниже");
+            move.disabled = !rows[i + delta];
+          }
+          const remove = action(line, "×", () => { rows.splice(i, 1); commit(); });
+          remove.setAttribute("aria-label", "Удалить вариант " + (i + 1));
+        });
+        action(options, "Добавить вариант", () => {
+          rows.push({value: "", correct: false});
+          commit();
+          options.querySelectorAll('input[type="text"]')[rows.length - 1]?.focus();
+        }).disabled = rows.length >= 12;
+      };
+      drawOptions();
     }
-    const form = this.contentEl.createDiv("otp-fields");
-    const channel = labeled(form, "\u041A\u0430\u043D\u0430\u043B").createEl("select");
-    channel.createEl("option", { value: "", text: "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043A\u0430\u043D\u0430\u043B" });
-    for (const item of channels) channel.createEl("option", { value: String(item.id), text: channelName(item) });
+    const form = this.body.createDiv("otp-fields");
+    this.body.prepend(form);
+    const channel = labeled(form, "Канал").createEl("select");
+    channel.createEl("option", {value: "", text: "Выберите канал"});
+    for (const item of channels) channel.createEl("option", {value: String(item.id), text: channelName(item)});
     const preferred = this.preferredChannel ?? meta.channel ?? this.defaults.channel;
     const selected = channelFor(channels, preferred);
     channel.value = selected ? String(selected.id) : "";
-    if (preferred && !selected) {
-      this.contentEl.createEl("p", { text: "\u041A\u0430\u043D\u0430\u043B \u0438\u0437 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D. \u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043A\u0430\u043D\u0430\u043B \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430.", cls: "otp-muted" });
-    }
-    const timezone = labeled(form, "\u0427\u0430\u0441\u043E\u0432\u043E\u0439 \u043F\u043E\u044F\u0441 IANA").createEl("input", {
+    const advanced = this.body.createEl("details");
+    form.after(advanced);
+    advanced.createEl("summary", {text: "Дополнительно"});
+    const extra = advanced.createDiv("otp-fields");
+    const timezone = labeled(extra, "Часовой пояс").createEl("input", {
       value: typeof meta.timezone === "string" ? meta.timezone : this.defaults.timezone,
       type: "text"
     });
@@ -699,64 +834,84 @@ class PublicationView extends import_obsidian3.ItemView {
       type: "time",
       value: typeof meta.start === "string" ? meta.start : initial.start
     });
-    const interval = labeled(form, "\u0418\u043D\u0442\u0435\u0440\u0432\u0430\u043B, \u043C\u0438\u043D").createEl("input", {
+    const interval = labeled(extra, "\u0418\u043D\u0442\u0435\u0440\u0432\u0430\u043B, \u043C\u0438\u043D").createEl("input", {
       type: "number",
       value: String(meta.interval ?? this.defaults.interval),
       attr: { min: "1", step: "1" }
     });
-    const delay = this.minusError ? void 0 : labeled(form, "\u0417\u0430\u0434\u0435\u0440\u0436\u043A\u0430 \u043F\u043E\u0441\u043B\u0435 \u0443\u0441\u043B\u043E\u0432\u0438\u044F \u0438\u043B\u0438 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044F, \u043C\u0438\u043D").createEl("input", {
+    const delay = this.minusError ? void 0 : labeled(extra, "\u0417\u0430\u0434\u0435\u0440\u0436\u043A\u0430 \u043F\u043E\u0441\u043B\u0435 \u0443\u0441\u043B\u043E\u0432\u0438\u044F \u0438\u043B\u0438 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044F, \u043C\u0438\u043D").createEl("input", {
       type: "number",
       value: String(meta.quiz_delay ?? this.defaults.delay),
       attr: { min: "1", step: "1" }
     });
-    const codeAsImage = tasks.some((task) => "question" in task && task.code) ? labeled(form, "\u041E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u043A\u043E\u0434 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u043E\u0439").createEl("input", { type: "checkbox" }) : void 0;
+    const codeAsImage = tasks.some((task) => "question" in task && task.code) ? labeled(extra, "\u041E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u043A\u043E\u0434 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u043E\u0439").createEl("input", { type: "checkbox" }) : void 0;
     if (codeAsImage) codeAsImage.checked = true;
-    const themeField = labeled(form, "\u0422\u0435\u043C\u0430 PNG");
+    const themeField = labeled(extra, "\u0422\u0435\u043C\u0430 PNG");
     const theme = themeField.createEl("select");
     for (const [value, text] of Object.entries(themeNames)) {
       theme.createEl("option", { value, text });
     }
     theme.value = typeof meta.theme === "string" ? meta.theme : this.minusError ? "minus-error" : this.defaults.theme;
-    const captionField = !this.minusError && tasks.some((task) => task.code || task.image) ? labeled(form, "\u041F\u043E\u0434\u043F\u0438\u0441\u0438 \u043A \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044F\u043C") : void 0;
+    const captionField = !this.minusError && tasks.some((task) => task.code || task.image) ? labeled(extra, "\u041F\u043E\u0434\u043F\u0438\u0441\u0438 \u043A \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044F\u043C") : void 0;
     const caption = captionField?.createEl("select");
     caption?.createEl("option", { value: "below", text: "\u041F\u043E\u0434 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435\u043C" });
     caption?.createEl("option", { value: "above", text: "\u041D\u0430\u0434 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435\u043C" });
     if (caption && tasks.some((task) => "question" in task && task.code && task.preamble)) caption.value = "above";
     const showMediaFields = () => {
-      themeField.hidden = codeAsImage?.checked === false;
+      themeField.hidden = !this.minusError && !codeAsImage?.checked;
       if (captionField) captionField.hidden = codeAsImage?.checked === false && !tasks.some((task) => task.image);
     };
-    const controls = this.contentEl.createDiv("otp-controls");
-    const result = this.contentEl.createDiv();
+    const inputs = {channel, timezone, date, start, interval, delay, codeAsImage, theme, caption};
+    for (const [name, input] of Object.entries(inputs)) {
+      if (!input || settings[name] === undefined) continue;
+      if (input.type === "checkbox") input.checked = settings[name];
+      else input.value = settings[name];
+    }
+    advanced.open = settings.advanced ?? false;
+    this.captureSettings = () => ({
+      ...Object.fromEntries(Object.entries(inputs).filter(([, input]) => input).map(([name, input]) =>
+        [name, input.type === "checkbox" ? input.checked : input.value])),
+      advanced: advanced.open
+    });
+    const zoneHint = start.parentElement.createSpan({cls: "otp-muted"});
+    const result = this.body.createDiv();
     let revision = 0;
     const generation = this.generation;
     const refresh = async (version) => {
-      const current = () => this.active && generation === this.generation && version === revision;
+      const current = () => this.active && !this.finished && generation === this.generation && version === revision;
       result.empty();
       this.releaseImages();
       const target = channels.find((item) => String(item.id) === channel.value);
-      if (!target || !date.value || !start.value || !theme.value || !Number.isInteger(interval.valueAsNumber) || delay && !Number.isInteger(delay.valueAsNumber)) {
+      if (!target) {
+        result.createEl("p", {text: "Выберите канал для предпросмотра.", cls: "otp-muted"});
+        return;
+      }
+      if (!date.value || !start.value || !theme.value || !Number.isInteger(interval.valueAsNumber) || interval.valueAsNumber < 1 || delay && (!Number.isInteger(delay.valueAsNumber) || delay.valueAsNumber < 1)) {
         failure(result, new Error("\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043A\u0430\u043D\u0430\u043B \u0438 \u0437\u0430\u043F\u043E\u043B\u043D\u0438\u0442\u0435 \u0434\u0430\u0442\u0443, \u0432\u0440\u0435\u043C\u044F, \u0438\u043D\u0442\u0435\u0440\u0432\u0430\u043B\u044B \u0438 \u0442\u0435\u043C\u0443."));
         return;
       }
-      const problems = tasks.flatMap((task, index) => {
-        if (!("question" in task)) return [];
-        const errors = [];
-        if (!task.question || task.question.length > 255) errors.push("\u0432\u043E\u043F\u0440\u043E\u0441 \u0434\u043E\u043B\u0436\u0435\u043D \u0441\u043E\u0434\u0435\u0440\u0436\u0430\u0442\u044C \u043E\u0442 1 \u0434\u043E 255 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432");
-        if (!task.explanation || task.explanation.length > 200 || task.explanation.split("\n").length > 3) errors.push("\u043F\u043E\u044F\u0441\u043D\u0435\u043D\u0438\u0435 \u0434\u043E\u043B\u0436\u043D\u043E \u0441\u043E\u0434\u0435\u0440\u0436\u0430\u0442\u044C \u043E\u0442 1 \u0434\u043E 200 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432 \u0438 \u043D\u0435 \u0431\u043E\u043B\u044C\u0448\u0435 \u0442\u0440\u0451\u0445 \u0441\u0442\u0440\u043E\u043A");
-        if ((task.preamble?.length ?? 0) > 4096) errors.push("\u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0439 \u043F\u043E\u0441\u0442 \u0434\u043B\u0438\u043D\u043D\u0435\u0435 4096 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432");
+      const problems = [];
+      for (const [i, task] of tasks.entries()) {
+        if (!fields[i]) continue;
+        const {card, controls} = fields[i];
+        const issue = (name, message) => {
+          drafts.open = card.open = true;
+          controls[name].setAttribute("aria-invalid", "true");
+          problems.push(`Вопрос ${i + 1}: ${message}.`);
+        };
+        Object.values(controls).forEach(el => el.removeAttribute("aria-invalid"));
+        if (!task.question || task.question.length > 255) issue("question", "длина вопроса от 1 до 255 символов");
+        if (!task.explanation || task.explanation.length > 200 || task.explanation.split("\n").length > 3) issue("explanation", "пояснение до 200 символов и трёх строк");
+        if ((task.preamble?.length ?? 0) > 4096) issue("preamble", "текст длиннее 4096 символов");
         if (task.code) {
-          const caption2 = task.preamble || task.title;
-          if (codeAsImage?.checked === false) {
-            if (caption2.length + 2 + task.code.source.trimEnd().length > 4096) errors.push("\u0442\u0435\u043A\u0441\u0442 \u0432\u043C\u0435\u0441\u0442\u0435 \u0441 \u043A\u043E\u0434\u043E\u043C \u0434\u043B\u0438\u043D\u043D\u0435\u0435 4096 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432");
-          } else if (caption2.length > 1024) errors.push("\u043F\u043E\u0434\u043F\u0438\u0441\u044C \u043A \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044E \u0434\u043B\u0438\u043D\u043D\u0435\u0435 1024 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432");
+          const caption = task.preamble || task.title;
+          if (codeAsImage?.checked === false && caption.length + 2 + task.code.source.trimEnd().length > 4096) issue("preamble", "текст с кодом длиннее 4096 символов");
+          if (codeAsImage?.checked !== false && caption.length > 1024) issue("preamble", "подпись длиннее 1024 символов");
         }
-        if (task.options.length < 2 || task.options.length > 12 || task.options.some((option) => !option || option.length > 100)) errors.push("\u043D\u0443\u0436\u043D\u043E \u043E\u0442 2 \u0434\u043E 12 \u0432\u0430\u0440\u0438\u0430\u043D\u0442\u043E\u0432, \u043A\u0430\u0436\u0434\u044B\u0439 \u043E\u0442 1 \u0434\u043E 100 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432");
-        if (!Number.isInteger(task.correct_index) || task.correct_index < 0 || task.correct_index >= task.options.length) errors.push("\u0443\u043A\u0430\u0436\u0438\u0442\u0435 \u043E\u0434\u0438\u043D \u043F\u0440\u0430\u0432\u0438\u043B\u044C\u043D\u044B\u0439 \u0432\u0430\u0440\u0438\u0430\u043D\u0442");
-        return errors.map((error) => `\u0412\u043E\u043F\u0440\u043E\u0441 ${index + 1}: ${error}.`);
-      });
+        if (task.options.length < 2 || task.options.length > 12 || task.options.some(v => !v || v.length > 100)) issue("options", "нужно 2–12 вариантов длиной 1–100 символов");
+        if (!Number.isInteger(task.correct_index) || !task.options[task.correct_index]) issue("options", "отметьте правильный ответ");
+      }
       if (problems.length) {
-        drafts.open = true;
         failure(result, new Error(problems.join("\n")));
         return;
       }
@@ -778,6 +933,8 @@ class PublicationView extends import_obsidian3.ItemView {
         const preview = await this.api.preview(batch, this.defaults.images);
         if (!current()) return;
         loading.remove();
+        this.ready = () => this.submit(batch, markdown, current);
+        this.sendButton.disabled = false;
         await this.showPreview(result, target, batch, preview, markdown, current);
       } catch (error) {
         if (current()) {
@@ -787,6 +944,11 @@ class PublicationView extends import_obsidian3.ItemView {
       } finally { loading.remove(); }
     };
     const update = () => {
+      if (generation !== this.generation || this.finished || this.sending) return;
+      this.ready = null;
+      this.sendButton.disabled = true;
+      zoneHint.setText(timezone.value);
+      this.summary.setText([channel.selectedOptions[0]?.textContent, date.value, start.value, timezone.value].filter(Boolean).join(" · "));
       const version = ++revision;
       clearTimeout(this.timer);
       result.empty();
@@ -794,7 +956,7 @@ class PublicationView extends import_obsidian3.ItemView {
       showMediaFields();
       this.timer = setTimeout(() => void refresh(version), 400);
     };
-    for (const section of [drafts, form]) {
+    for (const section of [drafts, form, advanced]) {
       section.addEventListener("input", update);
       section.addEventListener("change", update);
     }
@@ -863,34 +1025,76 @@ class PublicationView extends import_obsidian3.ItemView {
       this.images.push(src);
       target.createEl("img", { attr: { src, alt: "\u0418\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435 \u0437\u0430\u0434\u0430\u043D\u0438\u044F" } });
     }
-    const controls = parent.createDiv("otp-controls");
-    const errors = parent.createDiv();
-    const send = action(controls, "\u041F\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0432 \u043E\u0442\u043B\u043E\u0436\u043A\u0443", async () => {
-      if (this.sending || !current()) return;
-      this.sending = true;
-      const api = this.api;
-      send.disabled = true;
-      errors.empty();
-      try {
-        if (!this.active || !send.isConnected) return;
-        if (batch.source_file !== this.file.path || await this.app.vault.read(this.file) !== markdown) {
-          throw new Error("\u0417\u0430\u043C\u0435\u0442\u043A\u0430 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0430\u0441\u044C. \u0417\u0430\u043A\u0440\u043E\u0439\u0442\u0435 \u043E\u043A\u043D\u043E \u0438 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u0440\u0435\u0434\u043F\u0440\u043E\u0441\u043C\u043E\u0442\u0440 \u0437\u0430\u043D\u043E\u0432\u043E.");
+  }
+  async trackReceipt(api, id, status, generation) {
+    const current = () => this.active && this.finished && generation === this.generation;
+    try {
+      const batch = await api.batch(id);
+      if (!current()) return;
+      status.setText(states[batch.status] ?? batch.status);
+      if (["partial", "blocked", "uncertain", "retryable_error"].includes(batch.status)) {
+        const messages = await api.messages(id);
+        if (!current()) return;
+        for (const message of messages.filter(item => item.last_error)) {
+          failure(this.body, new Error(message.last_error));
         }
-        if (!this.active || !send.isConnected) return;
-        const saved = await api.create(batch);
-        await this.plugin.remember(saved, api.base);
-        const scheduled = await api.schedule(saved.id);
-        if (current()) {
-          this.close();
-          new StatusDialog(this.app, this.api, [{ id: scheduled.id, path: batch.source_file, server: this.api.base }]).open();
-        }
-      } catch (error) {
-        if (this.active) failure(errors, error);
-      } finally {
-        this.sending = false;
-        send.disabled = false;
+      } else if (["queued", "pending", "processing", "ready", "rendering", "scheduling", "verifying"].includes(batch.status)) {
+        this.timer = setTimeout(() => void this.trackReceipt(api, id, status, generation), 3000);
       }
-    }, true);
+    } catch (error) {
+      if (current()) failure(this.body, error);
+    }
+  }
+  async submit(batch, markdown, current) {
+    if (this.sending || !current()) return;
+    const api = this.api;
+    const generation = this.generation;
+    this.sending = true;
+    this.sendButton.disabled = true;
+    this.body.inert = true;
+    this.summary.setText("Отправляю подборку…");
+    let saved;
+    try {
+      const file = this.file;
+      const disk = await this.app.vault.read(file);
+      if (!current()) return;
+      const editors = this.app.workspace.getLeavesOfType("markdown").filter(leaf => leaf.view.file === file);
+      if (file.path !== batch.source_file || disk !== markdown || editors.some(leaf => leaf.view.editor && leaf.view.editor.getValue() !== markdown)) {
+        this.reloadPending = true;
+        return;
+      }
+      saved = await api.create(batch);
+      await this.plugin.remember(saved, api.base);
+      const scheduled = await api.schedule(saved.id);
+      if (!current()) return;
+      this.finished = true;
+      this.body.inert = false;
+      this.body.empty();
+      this.body.createEl("h3", {text: "Подборка отправлена на постановку"});
+      const status = this.body.createEl("p", {text: states[scheduled.status] ?? scheduled.status, attr: {"aria-live": "polite"}});
+      void this.trackReceipt(api, saved.id, status, generation);
+      action(this.body, "Открыть отложку", () => this.plugin.queue(batch.channel_id));
+      action(this.body, "Статус подборки", () => new StatusDialog(this.app, api, [{id: saved.id, path: file.path, server: api.base}]).open());
+      this.sendButton.parentElement.hidden = true;
+      this.releaseImages();
+    } catch (error) {
+      if (!current()) return;
+      failure(this.body, error);
+      if (saved) {
+        this.finished = true;
+        this.summary.empty();
+        this.summary.createSpan({text: "Подборка создана. Проверьте её статус."});
+        action(this.summary, "Проверить статус", () => new StatusDialog(this.app, api, [{id: saved.id, path: batch.source_file, server: api.base}]).open());
+      } else this.summary.setText(errorText(error));
+    } finally {
+      this.sending = false;
+      if (this.active && generation === this.generation) {
+        this.body.inert = false;
+        this.sendButton.disabled = this.finished || !this.ready;
+        if (this.reloadPending && !this.finished) this.reloadSource();
+        this.reloadPending = false;
+      }
+    }
   }
 };
 var StatusDialog = class extends import_obsidian3.Modal {
@@ -985,17 +1189,13 @@ var StatusDialog = class extends import_obsidian3.Modal {
 };
 var QUEUE_VIEW = "busya-telegram-queue";
 var QueueView = class extends import_obsidian3.ItemView {
-  constructor(leaf, connect, defaults, planNote, planMinusError) {
+  constructor(leaf, connect, defaults) {
     super(leaf);
     this.connect = connect;
     this.defaults = defaults;
-    this.planNote = planNote;
-    this.planMinusError = planMinusError;
   }
   connect;
   defaults;
-  planNote;
-  planMinusError;
   active = false;
   generation = 0;
   timer;
@@ -1020,7 +1220,8 @@ var QueueView = class extends import_obsidian3.ItemView {
     window.clearTimeout(this.timer);
     this.contentEl.empty();
   }
-  async loadQueue() {
+  async loadQueue(channelId) {
+    window.clearTimeout(this.timer);
     this.contentEl.empty();
     const panel = this.contentEl.createDiv();
     panel.setText("\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0430\u044E\u0441\u044C \u043A \u0441\u0435\u0440\u0432\u0435\u0440\u0443\u2026");
@@ -1034,7 +1235,7 @@ var QueueView = class extends import_obsidian3.ItemView {
       this.contentEl.insertBefore(controls, panel);
       const select = controls.createEl("select", { attr: { "aria-label": "\u041A\u0430\u043D\u0430\u043B" } });
       for (const channel of channels) select.createEl("option", { value: String(channel.id), text: channelName(channel) });
-      const preferred = channelFor(channels, this.defaults.channel);
+      const preferred = channelFor(channels, channelId ?? this.defaults.channel);
       if (preferred) select.value = String(preferred.id);
       const tabs = controls.createEl("select", { attr: { "aria-label": "\u0420\u0430\u0437\u0434\u0435\u043B" } });
       tabs.createEl("option", { value: "scheduled", text: "\u0412 \u043E\u0442\u043B\u043E\u0436\u043A\u0435" });
@@ -1051,8 +1252,6 @@ var QueueView = class extends import_obsidian3.ItemView {
         });
       }, true);
       newPost.disabled = true;
-      action(compose, "\u0412\u0438\u043A\u0442\u043E\u0440\u0438\u043D\u044B \u0438\u0437 \u0437\u0430\u043C\u0435\u0442\u043A\u0438", this.planNote);
-      action(compose, "\u041C\u0438\u043D\u0443\u0441 \u043E\u0448\u0438\u0431\u043A\u0430", () => this.planMinusError(select.value));
       const refresh = async (sync = false, background = false) => {
         window.clearTimeout(this.timer);
         const generation2 = ++this.generation;
@@ -1327,24 +1526,21 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
       if (file?.extension === "md") this.lastNote = file;
     }));
-    this.registerEvent(this.app.workspace.on("editor-menu", (menu, _editor, view) => {
-      if (!view.file) return;
-      const file = view.file;
-      menu.addItem((item) => item.setTitle("Telegram: \u0417\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0437\u0430\u043C\u0435\u0442\u043A\u0443").setIcon("calendar-clock").onClick(() => this.plan(false, void 0, file)));
+    const publishLabel = "Опубликовать в канал";
+    this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
+      if (source !== "more-options" || !(file instanceof import_obsidian4.TFile) || file.extension !== "md") return;
+      menu.addItem(item => item.setTitle(publishLabel).setIcon("send").onClick(() => this.plan(false, undefined, file)));
     }));
     this.registerEditorExtension(publicationHighlight);
     
     this.registerView(PUBLICATIONS, leaf => new PublicationView(leaf, this));
-    this.addRibbonIcon("send", "Публикации", () => void this.plan());
     this.registerView(QUEUE_VIEW, (leaf) => new QueueView(
       leaf,
       () => this.api(),
-      this.data.settings,
-      () => this.plan(),
-      (channel) => this.plan(true, channel)
+      this.data.settings
     ));
     this.addRibbonIcon("calendar-clock", "\u041E\u0442\u043B\u043E\u0436\u043A\u0430 Telegram", () => void this.queue());
-    this.addCommand({ id: "schedule-note", name: "Telegram: \u0417\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u0431\u043E\u0440\u043A\u0443", callback: () => this.plan() });
+    this.addCommand({ id: "schedule-note", name: publishLabel, callback: () => this.plan() });
     this.addCommand({ id: "schedule-minus-error", name: "Telegram: \u0417\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u0442\u044C \xAB\u041C\u0438\u043D\u0443\u0441 \u043E\u0448\u0438\u0431\u043A\u0430\xBB", callback: () => this.plan(true) });
     this.addCommand({ id: "batch-status", name: "Telegram: \u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0441\u0442\u0430\u0442\u0443\u0441 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0439", callback: () => this.status() });
     this.addCommand({ id: "channel-queue", name: "Telegram: \u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043E\u0442\u043B\u043E\u0436\u043A\u0443 \u043A\u0430\u043D\u0430\u043B\u0430", callback: () => this.queue() });
@@ -1392,7 +1588,7 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
       new import_obsidian4.Notice(errorText(error));
     }
   }
-  async queue() {
+  async queue(channel) {
     try {
       if (import_obsidian4.Platform.isMobile) {
         const leaf = this.app.workspace.getLeavesOfType(QUEUE_VIEW)[0] ?? this.app.workspace.getLeaf(true);
@@ -1400,6 +1596,10 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
         await this.app.workspace.revealLeaf(leaf);
       } else {
         await this.app.workspace.ensureSideLeaf(QUEUE_VIEW, "right", { active: true });
+      }
+      if (channel != null) {
+        const view = this.app.workspace.getLeavesOfType(QUEUE_VIEW)[0]?.view;
+        if (view instanceof QueueView) await view.loadQueue(channel);
       }
     } catch (error) {
       new import_obsidian4.Notice(errorText(error));
