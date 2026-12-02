@@ -532,17 +532,29 @@ function confirm(app, message, deleting = false) {
     new Confirmation(app).open();
   });
 }
-const PUBLICATIONS = "busya-publications";
-class PublicationView extends import_obsidian3.ItemView {
-  constructor(leaf, plugin) {
-    super(leaf);
+class PublicationModal extends import_obsidian3.Modal {
+  constructor(plugin, file, minusError, channel) {
+    super(plugin.app);
     this.plugin = plugin;
+    this.file = file;
+    this.sourceMode = minusError;
+    this.preferredChannel = channel;
+    this.api = plugin.api();
+    this.defaults = {...plugin.data.settings};
     this.images = [];
+    this.generation = 0;
+    this.originalTasks = [];
+    this.panelTasks = [];
   }
   onOpen() {
-    this.registerEvent(this.app.vault.on("modify", file => {
+    this.active = true;
+    this.setTitle(`Telegram · ${this.file.basename}`);
+    this.modalEl.addClass("otp-publication-modal");
+    this.contentEl.addClass("otp-dialog", "otp-publisher");
+    this.modifyEvent = this.app.vault.on("modify", file => {
       if (this.active && file === this.file && !this.finished) this.reloadSource();
-    }));
+    });
+    void this.load(++this.generation);
   }
   reloadSource() {
     if (this.sending) {
@@ -556,41 +568,8 @@ class PublicationView extends import_obsidian3.ItemView {
     if (this.sendButton) this.sendButton.disabled = true;
     this.sourceTimer = setTimeout(() => void this.load(generation), 350);
   }
-  getViewType() { return PUBLICATIONS; }
-  getDisplayText() { return "Публикации"; }
-  getIcon() { return "send"; }
-  getState() { return this.sourceState ?? {}; }
-  async setState(state, result) {
-    await super.setState(state, result);
-    clearTimeout(this.timer);
-    this.releaseImages();
-    this.generation = (this.generation ?? 0) + 1;
-    clearTimeout(this.sourceTimer);
-    this.ready = null;
-    this.sendButton = null;
-    this.finished = false;
-    this.reloadPending = false;
-    this.captureSettings = null;
-    this.originalTasks = [];
-    this.panelTasks = [];
-    this.sourceState = state;
-    this.file = this.app.vault.getAbstractFileByPath(state.path ?? "");
-    this.contentEl.empty();
-    this.contentEl.addClass("otp-dialog", "otp-publisher");
-    if (!this.file || this.file.extension !== "md") {
-      this.contentEl.createEl("p", {text: "Откройте заметку и выберите «Опубликовать в канал» в меню «⋯»."});
-      return;
-    }
-    this.active = true;
-    this.api = this.plugin.api();
-    this.defaults = {...this.plugin.data.settings};
-    this.minusError = state.minusError;
-    this.preferredChannel = state.channel;
-    this.remember = batch => this.plugin.remember(batch, this.api.base);
-    void this.load(this.generation);
-  }
-  close() { this.leaf.detach(); }
   onClose() {
+    if (this.modifyEvent) this.app.vault.offref(this.modifyEvent);
     this.active = false;
     this.generation++;
     clearTimeout(this.sourceTimer);
@@ -606,7 +585,9 @@ class PublicationView extends import_obsidian3.ItemView {
     const settings = this.captureSettings?.();
     this.releaseImages();
     this.contentEl.empty();
-    const body = this.contentEl.createDiv("otp-publication-scroll");
+    const columns = this.contentEl.createDiv("otp-publication-columns");
+    const body = columns.createDiv("otp-publication-scroll");
+    this.preview = columns.createDiv("otp-publication-preview");
     this.body = body;
     const footer = this.contentEl.createDiv("otp-publication-footer");
     this.summary = footer.createDiv({cls: "otp-muted", attr: {"aria-live": "polite"}});
@@ -621,7 +602,7 @@ class PublicationView extends import_obsidian3.ItemView {
         throw new Error(status.status === "authorized" ? "\u041D\u0435\u0442 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0445 \u043A\u0430\u043D\u0430\u043B\u043E\u0432. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0451\u043D\u043D\u044B\u0435 ID \u043A\u0430\u043D\u0430\u043B\u043E\u0432 \u0438 \u043F\u0440\u0430\u0432\u0430 \u0430\u043A\u043A\u0430\u0443\u043D\u0442\u0430." : "Worker \u043F\u043E\u043A\u0430 \u043D\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u043B \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0438\u044E Telegram. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0435\u0433\u043E \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0432 Portainer.");
       }
       if (!this.active || generation !== this.generation) return;
-      const { parsed, markdown, warnings } = await prepareNote(this.app, this.file, this.api, this.sourceState.minusError);
+      const { parsed, markdown, warnings } = await prepareNote(this.app, this.file, this.api, this.sourceMode);
       if (!this.active || generation !== this.generation) return;
       for (const text of [...warnings, ...parsed.warnings.map(issueText)]) {
         body.createEl("p", { cls: "otp-muted", text });
@@ -874,7 +855,9 @@ class PublicationView extends import_obsidian3.ItemView {
       advanced: advanced.open
     });
     const zoneHint = start.parentElement.createSpan({cls: "otp-muted"});
-    const result = this.body.createDiv();
+    this.preview.empty();
+    this.preview.createEl("h3", {text: "Предпросмотр"});
+    const result = this.preview.createDiv();
     let revision = 0;
     const generation = this.generation;
     const refresh = async (version) => {
@@ -1052,6 +1035,7 @@ class PublicationView extends import_obsidian3.ItemView {
     this.sending = true;
     this.sendButton.disabled = true;
     this.body.inert = true;
+    this.preview.inert = true;
     this.summary.setText("Отправляю подборку…");
     let saved;
     try {
@@ -1069,11 +1053,15 @@ class PublicationView extends import_obsidian3.ItemView {
       if (!current()) return;
       this.finished = true;
       this.body.inert = false;
+      this.preview.empty();
       this.body.empty();
       this.body.createEl("h3", {text: "Подборка отправлена на постановку"});
       const status = this.body.createEl("p", {text: states[scheduled.status] ?? scheduled.status, attr: {"aria-live": "polite"}});
       void this.trackReceipt(api, saved.id, status, generation);
-      action(this.body, "Открыть отложку", () => this.plugin.queue(batch.channel_id));
+      action(this.body, "Открыть отложку", () => {
+        this.close();
+        this.plugin.queue(batch.channel_id);
+      });
       action(this.body, "Статус подборки", () => new StatusDialog(this.app, api, [{id: saved.id, path: file.path, server: api.base}]).open());
       this.sendButton.parentElement.hidden = true;
       this.releaseImages();
@@ -1090,6 +1078,7 @@ class PublicationView extends import_obsidian3.ItemView {
       this.sending = false;
       if (this.active && generation === this.generation) {
         this.body.inert = false;
+        this.preview.inert = false;
         this.sendButton.disabled = this.finished || !this.ready;
         if (this.reloadPending && !this.finished) this.reloadSource();
         this.reloadPending = false;
@@ -1187,32 +1176,20 @@ var StatusDialog = class extends import_obsidian3.Modal {
     }
   }
 };
-var QUEUE_VIEW = "busya-telegram-queue";
-var QueueView = class extends import_obsidian3.ItemView {
-  constructor(leaf, connect, defaults) {
-    super(leaf);
-    this.connect = connect;
-    this.defaults = defaults;
+class QueueModal extends import_obsidian3.Modal {
+  constructor(plugin, channel) {
+    super(plugin.app);
+    this.connect = () => plugin.api();
+    this.defaults = plugin.data.settings;
+    this.channel = channel;
+    this.generation = 0;
   }
-  connect;
-  defaults;
-  active = false;
-  generation = 0;
-  timer;
-  api;
-  getViewType() {
-    return QUEUE_VIEW;
-  }
-  getDisplayText() {
-    return "\u041E\u0442\u043B\u043E\u0436\u043A\u0430 Telegram";
-  }
-  getIcon() {
-    return "calendar-clock";
-  }
-  async onOpen() {
+  onOpen() {
     this.active = true;
+    this.setTitle("Отложка Telegram");
+    this.modalEl.addClass("otp-modal");
     this.contentEl.addClass("otp-dialog", "otp-queue");
-    void this.loadQueue();
+    void this.loadQueue(this.channel);
   }
   async onClose() {
     this.active = false;
@@ -1533,12 +1510,6 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
     }));
     this.registerEditorExtension(publicationHighlight);
     
-    this.registerView(PUBLICATIONS, leaf => new PublicationView(leaf, this));
-    this.registerView(QUEUE_VIEW, (leaf) => new QueueView(
-      leaf,
-      () => this.api(),
-      this.data.settings
-    ));
     this.addRibbonIcon("calendar-clock", "\u041E\u0442\u043B\u043E\u0436\u043A\u0430 Telegram", () => void this.queue());
     this.addCommand({ id: "schedule-note", name: publishLabel, callback: () => this.plan() });
     this.addCommand({ id: "schedule-minus-error", name: "Telegram: \u0417\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u0442\u044C \xAB\u041C\u0438\u043D\u0443\u0441 \u043E\u0448\u0438\u0431\u043A\u0430\xBB", callback: () => this.plan(true) });
@@ -1564,11 +1535,10 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
       return;
     }
     try {
-      const workspace = this.app.workspace;
-      const leaf = workspace.getLeavesOfType(PUBLICATIONS)[0] ?? workspace.getRightLeaf(false);
-      if (!leaf) return;
-      await leaf.setViewState({type: PUBLICATIONS, active: true, state: {path: file.path, minusError, channel}});
-      await workspace.revealLeaf(leaf);
+      if (this.publicationModal?.sending) return;
+      this.publicationModal?.close();
+      this.publicationModal = new PublicationModal(this, file, minusError, channel);
+      this.publicationModal.open();
     } catch (error) {
       new import_obsidian4.Notice(errorText(error));
     }
@@ -1588,22 +1558,14 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
       new import_obsidian4.Notice(errorText(error));
     }
   }
-  async queue(channel) {
-    try {
-      if (import_obsidian4.Platform.isMobile) {
-        const leaf = this.app.workspace.getLeavesOfType(QUEUE_VIEW)[0] ?? this.app.workspace.getLeaf(true);
-        await leaf.setViewState({ type: QUEUE_VIEW, active: true });
-        await this.app.workspace.revealLeaf(leaf);
-      } else {
-        await this.app.workspace.ensureSideLeaf(QUEUE_VIEW, "right", { active: true });
-      }
-      if (channel != null) {
-        const view = this.app.workspace.getLeavesOfType(QUEUE_VIEW)[0]?.view;
-        if (view instanceof QueueView) await view.loadQueue(channel);
-      }
-    } catch (error) {
-      new import_obsidian4.Notice(errorText(error));
-    }
+  queue(channel) {
+    this.queueModal?.close();
+    this.queueModal = new QueueModal(this, channel);
+    this.queueModal.open();
+  }
+  onunload() {
+    this.queueModal?.close();
+    this.publicationModal?.close();
   }
 };
 var PublisherSettings = class extends import_obsidian4.PluginSettingTab {
