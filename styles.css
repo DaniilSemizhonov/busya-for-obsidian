@@ -1,0 +1,324 @@
+.busya-income {
+  --income-accent: #2f7864;
+  --income-on-accent: #153e33;
+  --income-tint: #e5f5ee;
+  --income-tint-end: #f4faf7;
+  --income-outline: #bfdfd2;
+  --income-panel: var(--background-primary);
+  max-width: 44rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3.5vw, 2rem);
+  container-type: inline-size;
+}
+
+.theme-dark .busya-income {
+  --income-accent: #8bd7bd;
+  --income-on-accent: #dcf7ee;
+  --income-tint: #173a31;
+  --income-tint-end: #1d2926;
+  --income-outline: #33594d;
+  --income-panel: var(--background-secondary);
+}
+
+.busya-income-sidebar {
+  padding: 0.75rem;
+}
+
+.busya-income-header,
+.busya-income-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.busya-income-header {
+  margin-block-end: 0.9rem;
+}
+
+.busya-income-header h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+
+.busya-income-header h2::first-letter {
+  text-transform: uppercase;
+}
+
+.busya-income .busya-income-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+  padding: 0.35rem 0.6rem;
+  color: var(--text-muted);
+  box-shadow: none;
+}
+
+.busya-income-refresh svg {
+  display: block;
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.busya-income-hero {
+  margin-block-end: 0.75rem;
+  padding: clamp(1.15rem, 4cqi, 1.75rem);
+  border: 1px solid var(--income-outline);
+  border-radius: 16px;
+  background: linear-gradient(118deg, var(--income-tint), var(--income-tint-end));
+  color: var(--income-on-accent);
+}
+
+.busya-income-kicker {
+  color: var(--income-accent);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.busya-income-total {
+  margin-block: 0.2rem 0.35rem;
+  font-size: clamp(2rem, 8cqi, 3.5rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.045em;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+
+.busya-income-caption {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.busya-income-hero .busya-income-caption {
+  color: var(--income-on-accent);
+}
+
+.busya-income-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.busya-income-panel,
+.busya-income-plan {
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: var(--income-panel);
+}
+
+.busya-income-panel-heading {
+  padding-block-end: 0.65rem;
+  border-block-end: 1px solid var(--background-modifier-border);
+}
+
+.busya-income-panel-heading h3 {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.busya-income-panel-heading strong {
+  color: var(--text-normal);
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.busya-income-breakdown {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.55rem 0.5rem;
+  margin-block: 0.75rem 0.2rem;
+  font-size: 0.83rem;
+}
+
+.busya-income-panel .busya-income-caption {
+  margin-block-start: 0.75rem;
+}
+
+.busya-income-breakdown dd {
+  margin: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.busya-income-count {
+  display: inline-block;
+  min-width: 1.3em;
+  margin-inline-start: 0.4em;
+  padding-inline: 0.35em;
+  border-radius: 5px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  text-align: center;
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+}
+
+.busya-income-plan {
+  margin-block-start: 0.75rem;
+  font-size: 0.85rem;
+}
+
+.busya-income-plan summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.busya-income-plan ul,
+.busya-income-notes {
+  margin-block: 0.65rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.busya-income-plan li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding-block: 0.55rem;
+  border-block-start: 1px solid var(--background-modifier-border);
+}
+
+.busya-income-plan li:last-child {
+  padding-block-end: 0;
+}
+
+.busya-income-post {
+  overflow-wrap: anywhere;
+}
+
+.busya-income-post-amount {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.busya-income-notes {
+  display: grid;
+  gap: 0.3rem;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+@container (max-width: 29rem) {
+  .busya-income-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.otp-dialog .otp-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--size-4-3);
+}
+.otp-dialog .otp-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  min-width: 0;
+}
+.otp-dialog .otp-field input,
+.otp-dialog .otp-field select,
+.otp-dialog .otp-field textarea {
+  width: 100%;
+}
+.otp-dialog .otp-field textarea {
+  resize: vertical;
+}
+.otp-dialog .otp-field[hidden] {
+  display: none;
+}
+.otp-dialog .otp-field input[type="checkbox"] {
+  align-self: flex-start;
+  width: auto;
+}
+.otp-queue select {
+  max-width: 100%;
+}
+.otp-queue .otp-post-text {
+  white-space: pre-wrap;
+}
+.otp-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  margin-block: var(--size-4-3);
+}
+.otp-dialog .otp-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: var(--size-4-3);
+  margin-block: var(--size-4-2);
+  overflow-wrap: anywhere;
+}
+.otp-dialog .otp-card h4 {
+  margin-block: 0 var(--size-4-2);
+}
+.otp-dialog .otp-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-block: var(--size-4-2);
+}
+.otp-dialog .otp-card pre,
+.otp-dialog .otp-caption {
+  white-space: pre-wrap;
+}
+.otp-dialog .otp-table {
+  border-collapse: collapse;
+}
+.otp-dialog .otp-table th,
+.otp-dialog .otp-table td {
+  border: 1px solid var(--background-modifier-border);
+  padding: var(--size-4-1) var(--size-4-2);
+  text-align: start;
+}
+.otp-dialog .otp-muted {
+  color: var(--text-muted);
+}
+.otp-dialog .otp-error {
+  color: var(--text-error);
+  white-space: pre-wrap;
+}
+.otp-dialog .otp-correct {
+  color: var(--text-success);
+  font-weight: var(--font-semibold);
+}
+
+/* Shared palette for the note editor and publication review, in light and dark themes. */
+.otp-source-post, .otp-source-condition { border-inline-start: 3px solid var(--color-blue); background: color-mix(in srgb, var(--color-blue) 10%, transparent); }
+.otp-source-quiz, .otp-source-code { border-inline-start: 3px solid var(--color-purple); background: color-mix(in srgb, var(--color-purple) 10%, transparent); }
+.otp-source-explanation, .otp-source-answer { border-inline-start: 3px solid var(--color-green); background: color-mix(in srgb, var(--color-green) 10%, transparent); }
+.otp-dialog details .otp-field { padding: var(--size-4-2); margin-block: var(--size-4-2); }
+.otp-dialog details summary { cursor: pointer; font-weight: var(--font-semibold); }
+
+.otp-modal { width: min(48rem, 95vw); }
+.otp-dialog, .otp-queue { min-width: 0; overflow-wrap: anywhere; }
+.otp-dialog details textarea { box-sizing: border-box; }
+.otp-dialog .otp-table { display: block; max-width: 100%; overflow-x: auto; }
+.otp-queue .otp-controls > select { min-width: 0; }
+
+@media (max-width: 600px) {
+  .otp-dialog .otp-fields { grid-template-columns: minmax(0, 1fr); }
+  .otp-dialog input, .otp-dialog select, .otp-dialog textarea,
+  .otp-queue select { min-height: 44px; font-size: 16px; max-width: 100%; }
+  .otp-dialog button, .otp-queue button { min-height: 44px; height: auto; white-space: normal; padding-block: 10px; }
+  .otp-dialog .otp-controls, .otp-queue .otp-controls { align-items: stretch; }
+  .otp-dialog .otp-controls > *, .otp-queue .otp-controls > * { flex: 1 1 100%; }
+  .otp-dialog details summary { padding-block: 12px; }
+  .otp-dialog .otp-card { padding: var(--size-4-2); }
+}
+.is-mobile .otp-modal { width: 100%; max-width: 100%; }
+.is-mobile .otp-modal .modal-content { padding-bottom: max(var(--size-4-4), env(safe-area-inset-bottom)); }
+
+.busya-header {display:flex;align-items:center;gap:12px}.busya-header img {width:64px;height:64px;object-fit:contain}
