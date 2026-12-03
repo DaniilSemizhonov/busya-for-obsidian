@@ -1689,7 +1689,7 @@ var PublisherSettings = class extends import_obsidian4.PluginSettingTab {
 
 'use strict';
 
-const { ItemView, Notice, Plugin, PluginSettingTab, SecretComponent, Setting, requestUrl, setIcon } = require('obsidian');
+const { ItemView, Modal, Notice, Plugin, PluginSettingTab, SecretComponent, Setting, getFrontMatterInfo, parseYaml, requestUrl, setIcon } = require('obsidian');
 
 const VIEW = 'busya-forecast';
 const API = 'https://busya.gelsemium.xyz/api/payroll/';
@@ -2001,6 +2001,400 @@ class ForecastView extends ItemView {
   }
 }
 
+const KP_ORIGIN = new URL(API).origin;
+const KP_PROJECT = '06 Проекты/Информатик БУ';
+const KP_BOARD = KP_PROJECT + '/Доска.md';
+const KP_RUSSIAN_MONTHS = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+const KP_CHANNELS = {
+  'ЕГЭ': {
+    note: 'Канал ЕГЭ',
+    background: 'Win95: рабочий стол / Paint / блокнот',
+    voice: 'Голос БУ: без лишнего форматирования, полотен, пафоса и мимишности; стикеры только разрешённые; мемы — через старшего куратора.'
+  },
+  'ОГЭ': { note: 'Канал ОГЭ', background: 'бумажная текстура, логотип сверху, `@oge_s_mane` снизу' },
+  'Разборы': { note: 'Канал разборов', background: 'светлый лист, логотип сверху, `inf shkolkovo` снизу' }
+};
+
+async function kpRequest(path, cookie, method = 'GET') {
+  let response;
+  try {
+    response = await requestUrl({
+      url: KP_ORIGIN + path, method, headers: cookie ? { Cookie: cookie } : {}, throw: false
+    });
+  } catch {
+    throw new Error('Не удалось подключиться к сайту КП.');
+  }
+  if (response.status !== 200) throw new Error('Сайт КП ответил ошибкой ' + response.status + '.');
+  return response;
+}
+
+function kpCookie(response, name) {
+  const header = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'set-cookie')?.[1];
+  return String(header ?? '').match(new RegExp('(?:^|[,;]\\s*)(' + name + '=[A-Za-z0-9_-]+)(?:;|,|$)'))?.[1];
+}
+
+function kpHtml(response) {
+  return new DOMParser().parseFromString(response.text, 'text/html');
+}
+
+function kpMonths(first, last) {
+  const valid = value => /^[1-9]\d{3}-(?:0[1-9]|1[0-2])$/.test(value);
+  if (!valid(first) || !valid(last) || first > last) throw new Error('Укажи период в формате ГГГГ-ММ.');
+  const months = [];
+  const cursor = new Date(first + '-01T00:00:00Z');
+  while (cursor.toISOString().slice(0, 7) <= last) {
+    months.push(cursor.toISOString().slice(0, 7));
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+    if (cursor.getUTCFullYear() > 9999) break;
+  }
+  return months;
+}
+
+function kpDay(text, reference) {
+  const match = text?.match(/\b(\d{1,2})\s+([а-яё]+)/i);
+  if (!match) return '';
+  const month = KP_RUSSIAN_MONTHS.indexOf(match[2].toLowerCase());
+  if (month < 0) return '';
+  const year = Number(reference.slice(0, 4));
+  const day = Number(match[1]);
+  const candidates = [year, year - 1, year + 1]
+    .map(value => new Date(Date.UTC(value, month, day)))
+    .filter(date => date.getUTCMonth() === month);
+  const target = Date.parse(reference);
+  candidates.sort((a, b) => Math.abs(a - target) - Math.abs(b - target));
+  return candidates[0]?.toISOString().slice(0, 10) ?? '';
+}
+
+function kpCalendarPosts(html, month) {
+  const filter = html.querySelector('select[name="who"]');
+  if (!filter) throw new Error('Войди в КП через Telegram и проверь, что у аккаунта есть доступ.');
+  if (filter.value !== 'me') {
+    throw new Error('Укажи своё имя в настройках сайта КП, чтобы он показал «Мои посты».');
+  }
+  const posts = [];
+  for (const day of html.querySelectorAll('.agenda .aday')) {
+    const date = kpDay(day.querySelector('h3')?.textContent, month + '-15');
+    const events = day.querySelectorAll('a.k-publish[data-post]');
+    if (!events.length) continue;
+    if (!date.startsWith(month + '-')) throw new Error('Не удалось прочитать дату публикации в календаре КП.');
+    for (const event of events) {
+      const id = event.dataset.post;
+      if (/^[1-9]\d*$/.test(id)) posts.push({ id, date });
+    }
+  }
+  return posts;
+}
+
+function kpParsePost(html, entry) {
+  const { id, date } = entry;
+  const post = html.querySelector('.post[data-post-id="' + id + '"]');
+  if (!post) throw new Error('Не удалось прочитать карточку КП № ' + id + '.');
+  if (![...post.querySelectorAll('.people div.me dt')]
+    .some(term => term.textContent.trim() === 'Копирайтер') || post.querySelector('.post-tags .warn')) return null;
+  const value = selector => post.querySelector(selector)?.textContent.trim() ?? '';
+  const channel = value('.post-tags .tag');
+  if (!Object.hasOwn(KP_CHANNELS, channel)) throw new Error('Неизвестный канал в карточке КП № ' + id + '.');
+  const deadline = key => post.querySelector('input[name="' + key + '"]')?.value
+    || kpDay(value('.deadlines .k-' + key + ' + .dl-date'), date);
+  const sheet = post.querySelector('.post-head a.small')?.getAttribute('href') ?? '';
+  const source = KP_ORIGIN + '/post/' + id;
+  return {
+    id, source, date, channel, topic: value('.post-head h2'), rubric: value('.post-tags .tag:nth-child(2)'),
+    time: value('.post-when').match(/^.*?\d{1,2}\s+[а-яё]+,\s*(.+)$/i)?.[1] ?? '',
+    designer: [...post.querySelectorAll('.people dt')].find(term => term.textContent.trim() === 'Дизайнер')
+      ?.nextElementSibling?.textContent.trim() ?? '',
+    brief: value('.tz-block .tz'),
+    attachments: [...post.querySelectorAll('.tz-photos a')].map(link => link.getAttribute('href'))
+      .filter(path => new RegExp('^/post/' + id + '/tz/[0-9]+$').test(path)),
+    sheet: /^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]+\/edit#gid=\d+&range=[A-Z]+\d+$/i.test(sheet) ? sheet : '',
+    deadlineTz: deadline('deadline_tz'),
+    deadlineText: deadline('deadline_text'),
+    checked: new Set([...post.querySelectorAll('input[data-check][checked]')].map(input => input.dataset.check))
+  };
+}
+
+function kpTemplate(template) {
+  const body = template.replace(/\r\n/g, '\n').replace(/^\s*<%\*[\s\S]*?-%>\s*/, '');
+  const slots = new Set([
+    'yamlTitle', 'tp.date.now("YYYY-MM-DD")', 'channel', 'rubric',
+    'rateItem ? yaml(rateItem.name) : ""', 'rateItem?.rate ?? ""', 'CHANNEL_NOTE[channel]',
+    'rubric ? " · [[" + rubric + "]]" : ""', 'BACKGROUND[channel]', 'VOICE[channel]',
+    'hashtag ? "`" + hashtag + "`" : ""',
+    'extra.map(t => "- [ ] " + t).join("\\n") + (extra.length ? "\\n" : "")'
+  ]);
+  if (!/^---\r?\n/.test(body) || !/^> \[!note\] ТЗ из таблицы\r?$/m.test(body)
+    || /<%/.test(body.replace(/<%\s*([\s\S]*?)\s*%>/g, (tag, key) => slots.has(key) ? '' : tag))) {
+    throw new Error('Формат шаблона поста изменился. Проверь шаблон, указанный в настройках доски.');
+  }
+  return body;
+}
+
+function kpRenderNote(template, post, title) {
+  const channel = KP_CHANNELS[post.channel];
+  const rubric = post.rubric.replace(/[\[\]#|^\r\n]/g, ' ').trim();
+  const extra = [];
+  if (['Бустер инфы', 'Теория ОГЭ'].includes(rubric)) extra.push('Сверено с материалом вебинаров, противоречий нет');
+  if (rubric === 'Про курс' && post.channel !== 'Разборы') extra.push('Есть ссылка на покупку курса');
+  if (['Викторина', 'Минус ошибка'].includes(rubric)) extra.push('Учтён комментарий в ячейке таблицы (сколько заданий, перерывы, время ответов)');
+  const hashtags = {
+    'Советы': 'советы', 'ИТ-направления': 'ит_направления', 'Будь в теме': 'будь_в_теме',
+    'Викторина': 'викторина', 'Минус ошибка': 'минус_ошибка', 'Бустер инфы': 'бустер_инфы',
+    'Про курс': post.channel === 'ЕГЭ' ? 'ламповый_курс' : 'про_курс'
+  };
+  const hashtag = post.channel !== 'Разборы' && Object.hasOwn(hashtags, rubric) ? hashtags[rubric] : '';
+  const substitutions = {
+    'yamlTitle': JSON.stringify(title),
+    'tp.date.now("YYYY-MM-DD")': new Intl.DateTimeFormat('sv-SE', { timeZone: TZ }).format(new Date()),
+    'channel': post.channel, 'rubric': rubric ? JSON.stringify(rubric) : '',
+    'rateItem ? yaml(rateItem.name) : ""': '', 'rateItem?.rate ?? ""': '',
+    'CHANNEL_NOTE[channel]': channel.note, 'rubric ? " · [[" + rubric + "]]" : ""': rubric ? ' · [[' + rubric + ']]' : '',
+    'BACKGROUND[channel]': channel.background, 'VOICE[channel]': channel.voice ?? 'Голос Мани, можно красиво оформлять.',
+    'hashtag ? "`" + hashtag + "`" : ""': hashtag ? '`#' + hashtag + '`' : '',
+    'extra.map(t => "- [ ] " + t).join("\\n") + (extra.length ? "\\n" : "")': extra.map(item => '- [ ] ' + item + '\n').join('')
+  };
+  const details = [
+    '**Тема в таблице:** ' + post.topic.replace(/\s+/g, ' '),
+    '**Выход:** ' + [post.date, post.time].filter(Boolean).join(' '),
+    '**Дизайн:** ' + post.designer.replace(/\s+/g, ' '),
+    '[Карточка в КП](' + post.source + ')' + (post.sheet ? ' · [Ячейка в таблице](' + post.sheet + ')' : ''),
+    '',
+    post.brief || 'ТЗ в таблице не заполнено.',
+    ...post.attachments.map((path, index) => '[Картинка ТЗ ' + (index + 1) + '](' + KP_ORIGIN + path + ')')
+  ];
+  return template
+    .replace(/<%\s*([\s\S]*?)\s*%>/g, (_tag, key) => substitutions[key])
+    .replace(/^deadline_tz:[ \t]*$/m, 'deadline_tz: ' + post.deadlineTz)
+    .replace(/^deadline_text:[ \t]*$/m, 'deadline_text: ' + post.deadlineText)
+    .replace(/^publish_date:[ \t]*$/m, 'publish_date: ' + post.date + '\nkp_url: ' + JSON.stringify(post.source))
+    .replace(/^> \[!note\] ТЗ из таблицы\r?\n(?:>[^\r\n]*(?:\r?\n|$))*/m,
+      () => '> [!note] ТЗ из таблицы\n' + details.join('\n').split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n');
+}
+
+function kpBoardSections(content) {
+  const lines = content.split(/\r?\n/);
+  const settings = lines.findIndex(line => /^%% kanban:settings\s*$/.test(line));
+  const headings = [];
+  for (let index = 0; index < (settings < 0 ? lines.length : settings); index++) {
+    if (/^##\s/.test(lines[index])) headings.push(index);
+  }
+  const end = settings < 0 ? lines.length : settings;
+  const sections = headings.map((start, index) => ({
+    name: lines[start].slice(3).trim(), start, end: headings[index + 1] ?? end
+  }));
+  return { lines, sections };
+}
+
+function kpLane(sections, post) {
+  const pattern = post.checked.has('posted_tg') ? /Опубликован/i
+    : post.checked.has('text_checked') && (!post.deadlineTz || post.checked.has('design_checked')) ? /Готовы/i
+    : [...post.checked].some(key => /^(?:tz_|text_|design_)/.test(key)) ? /ТЗ и дизайн/i : /Бэклог/i;
+  return sections.find(section => pattern.test(section.name)) ?? sections.find(section => /Бэклог/i.test(section.name));
+}
+
+function kpLegacyMatch(note, post) {
+  const { fields, topic } = note;
+  if (fields.kp_url || fields.channel !== post.channel) return false;
+  const date = fields.publish_date instanceof Date ? fields.publish_date.toISOString().slice(0, 10) : String(fields.publish_date);
+  if (date !== post.date) return false;
+  const titleKey = value => normalizedName(value).replace(/^(?:огэ|егэ|разборы)\s*[-—–]\s*/, '');
+  const expected = titleKey(post.topic);
+  if ([fields.title, note.file.basename].some(value => value && titleKey(value) === expected)) return true;
+  return Boolean(topic && titleKey(topic) === expected
+    && (!fields.rubric || !post.rubric || normalizedName(fields.rubric) === normalizedName(post.rubric)));
+}
+
+async function kpImport(app, posts) {
+  const { vault, metadataCache } = app;
+  const board = vault.getFileByPath(KP_BOARD);
+  if (!board) throw new Error('В хранилище не найдена доска «Информатик БУ/Доска.md».');
+  const currentBoard = await vault.read(board);
+  let settings;
+  try {
+    const raw = currentBoard.match(/^%% kanban:settings\r?\n```[^\n]*\n([\s\S]*?)\r?\n```/m)?.[1];
+    settings = JSON.parse(raw ?? '{}');
+  } catch { throw new Error('Не удалось прочитать настройки Kanban в «Доска.md».'); }
+  const folder = settings['new-note-folder'] || KP_PROJECT + '/Посты';
+  const templateFile = vault.getFileByPath(settings['new-note-template'] || 'System/Templates/Пост Информатик БУ.md');
+  if (!templateFile || !vault.getFolderByPath(folder) || !kpBoardSections(currentBoard).sections.some(section => /Бэклог/i.test(section.name))) {
+    throw new Error('Проверь папку новых заметок, шаблон и колонку «Бэклог» в настройках доски.');
+  }
+  const template = kpTemplate(await vault.read(templateFile));
+  const notes = [];
+  for (const file of vault.getMarkdownFiles()) {
+    if (!file.path.startsWith(folder + '/')) continue;
+    const raw = await vault.read(file);
+    const info = getFrontMatterInfo(raw);
+    let fields;
+    try { fields = info.exists ? parseYaml(info.frontmatter) : null; } catch { continue; }
+    if (!fields || typeof fields !== 'object') continue;
+    const topic = raw.match(/^>\s*\*\*Тема в таблице:\*\*\s*(.+)$/m)?.[1];
+    notes.push({ file, fields, topic });
+  }
+  const bySource = new Map(notes.filter(note => note.fields.kp_url).map(note => [note.fields.kp_url, note.file]));
+  const matches = posts.map(post => bySource.has(post.source) ? [] : notes.filter(note => kpLegacyMatch(note, post)));
+  const matchCount = new Map();
+  for (const candidates of matches) {
+    for (const note of candidates) matchCount.set(note.file.path, (matchCount.get(note.file.path) ?? 0) + 1);
+  }
+  let created = 0;
+  let added = 0;
+  const ambiguous = [];
+  const cards = [];
+  for (const [index, post] of posts.entries()) {
+    let file = bySource.get(post.source);
+    const candidates = matches[index];
+    if (!file && candidates.length) {
+      if (candidates.length !== 1 || matchCount.get(candidates[0].file.path) !== 1) {
+        ambiguous.push(post.id);
+        continue;
+      }
+      file = candidates[0].file;
+      await app.fileManager.processFrontMatter(file, fields => { fields.kp_url = post.source; });
+    }
+    if (!file) {
+      const topic = (post.topic || post.rubric).replace(/[^\S ]+|[\\/:*?"<>|\[\]#^\u0000-\u001f]/g, ' ').replace(/ +/g, ' ').trim().slice(0, 95);
+      const base = (post.channel + ' — ' + (topic || 'Пост')).replace(/[. ]+$/, '');
+      let title = base;
+      let suffix = 0;
+      while (vault.getAbstractFileByPath(folder + '/' + title + '.md')) {
+        title = base + ' (' + post.date + ' · КП ' + post.id + (suffix ? ' · ' + suffix : '') + ')';
+        suffix++;
+      }
+      file = await vault.create(folder + '/' + title + '.md', kpRenderNote(template, post, title));
+      created++;
+    }
+    cards.push({ file, post });
+  }
+  await vault.process(board, current => {
+    const { lines, sections } = kpBoardSections(current);
+    if (!sections.some(section => /Бэклог/i.test(section.name))) throw new Error('Колонка «Бэклог» исчезла с доски во время импорта.');
+    const present = new Set();
+    for (const section of sections) {
+      for (const line of lines.slice(section.start + 1, section.end)) {
+        if (!/^\s*-\s+\[[ xX]\]/.test(line)) continue;
+        for (const match of line.matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
+          const target = match[1];
+          const file = metadataCache.getFirstLinkpathDest(target, board.path)
+            ?? vault.getFileByPath(target.replace(/\.md$/, '') + '.md')
+            ?? vault.getFileByPath(folder + '/' + target.replace(/\.md$/, '') + '.md');
+          if (file) present.add(file.path);
+        }
+      }
+    }
+    const additions = new Map();
+    for (const { file, post } of cards) {
+      if (present.has(file.path)) continue;
+      present.add(file.path);
+      const section = kpLane(sections, post);
+      const link = '[[' + file.path.slice(0, -3) + '|' + file.basename + ']]';
+      const date = post.deadlineText || post.deadlineTz || post.date;
+      const card = '- [' + (/Опубликован/i.test(section.name) && post.checked.has('posted_tg') ? 'x' : ' ') + '] ' + link + ' @{' + date + '}';
+      if (!additions.has(section)) additions.set(section, []);
+      additions.get(section).push(card);
+      added++;
+    }
+    if (!added) return current;
+    for (const [section, list] of [...additions].sort((a, b) => b[0].start - a[0].start)) {
+      let insert = section.end;
+      while (insert > section.start + 1 && !lines[insert - 1].trim()) insert--;
+      lines.splice(insert, 0, ...list);
+    }
+    return lines.join(current.includes('\r\n') ? '\r\n' : '\n');
+  });
+  return { created, added, ambiguous };
+}
+
+class ContentPlanImportModal extends Modal {
+  onOpen() {
+    this.setTitle('Импорт постов из КП');
+    this.first = currentMonth();
+    this.last = this.first;
+    this.contentEl.createEl('p', { text: 'Импортируются посты, где ты указан копирайтером. Выбери первый и последний месяц целиком.' });
+    for (const [label, key] of [['С месяца', 'first'], ['По месяц', 'last']]) {
+      new Setting(this.contentEl).setName(label).addText(field => field
+        .setPlaceholder('ГГГГ-ММ').setValue(this[key]).onChange(value => { this[key] = value.trim(); }));
+    }
+    this.status = this.contentEl.createEl('p', { attr: { role: 'status' } });
+    this.telegram = this.contentEl.createEl('a', { text: 'Открыть Telegram', attr: { hidden: '', target: '_blank', rel: 'noopener noreferrer' } });
+    new Setting(this.contentEl)
+      .addButton(button => {
+        this.loginButton = button.setButtonText('Войти через Telegram').onClick(() => this.run(button, async () => {
+          const response = await kpRequest('/login/start', undefined, 'POST');
+          const nonce = kpCookie(response, 'plan_login');
+          const url = new URL(response.json.url);
+          if (!nonce || url.origin !== 'https://t.me' || !/^\/[A-Za-z0-9_]+$/.test(url.pathname)) {
+            throw new Error('КП не вернул данные для входа.');
+          }
+          this.nonce = nonce;
+          this.telegram.href = url.href;
+          this.telegram.hidden = false;
+          this.importButton.setDisabled(false);
+          this.status.setText('Открой Telegram, подтверди вход в боте и нажми «Импортировать».');
+        }));
+        button.setDisabled(Boolean(this.session));
+      })
+      .addButton(button => {
+        this.importButton = button.setButtonText('Импортировать').setCta().setDisabled(!this.session)
+          .onClick(() => this.run(button, () => this.importPosts()));
+      });
+    if (this.session) this.status.setText('Вход в КП подтверждён.');
+  }
+
+  async run(button, action) {
+    if (this.busy) return;
+    this.busy = true;
+    button.setDisabled(true);
+    try { await action(); }
+    catch (error) { this.status.setText(errorText(error)); }
+    finally {
+      this.busy = false;
+      this.loginButton.setDisabled(Boolean(this.session));
+      this.importButton.setDisabled(!this.session && !this.nonce);
+    }
+  }
+
+  async importPosts() {
+    const months = kpMonths(this.first, this.last);
+    if (!this.session) {
+      const response = await kpRequest('/login/status', this.nonce);
+      const state = response.json.status;
+      if (state === 'waiting') throw new Error('Подтверди вход в боте Telegram и повтори импорт.');
+      this.nonce = null;
+      this.telegram.hidden = true;
+      this.session = state === 'ok' ? kpCookie(response, 'plan_session') : null;
+      if (!this.session) throw new Error('Срок входа истёк или сайт отклонил вход. Нажми «Войти через Telegram» ещё раз.');
+    }
+    this.status.setText('Читаю календарь КП…');
+    const entries = new Map();
+    for (const month of months) {
+      const path = '/calendar?who=me&deadlines=0&hide_past=0&view=list&month=' + month;
+      const html = kpHtml(await kpRequest(path, this.session));
+      if (!html.querySelector('select[name="who"]')) this.session = null;
+      for (const entry of kpCalendarPosts(html, month)) entries.set(entry.id, entry);
+    }
+    const posts = [];
+    // Read every card before writing any notes. Each calendar entry can also belong to a designer.
+    for (const [index, entry] of [...entries.values()].entries()) {
+      this.status.setText('Читаю карточки КП · ' + (index + 1) + ' из ' + entries.size);
+      const response = await kpRequest('/post/' + entry.id + '?partial=1', this.session);
+      const post = kpParsePost(kpHtml(response), entry);
+      if (post) posts.push(post);
+    }
+    if (!posts.length) {
+      this.status.setText('За выбранный период КП не показал постов, где ты копирайтер.');
+      return;
+    }
+    this.status.setText('Записываю заметки и карточки…');
+    const { created, added, ambiguous } = await kpImport(this.app, posts);
+    this.status.setText('Постов в КП: ' + posts.length + '. Создано заметок: ' + created + '. Добавлено карточек: ' + added + '.'
+      + (ambiguous.length ? ' Неоднозначные совпадения пропущены: ' + ambiguous.map(id => '№ ' + id).join(', ') + '.' : ''));
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 class ForecastSettings extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
@@ -2039,6 +2433,10 @@ class ForecastSettings extends PluginSettingTab {
     const publisherSettings = new PublisherSettings(plugin);
     publisherSettings.containerEl = containerEl.createDiv();
     publisherSettings.display();
+    containerEl.createEl('h3', {text: 'Контент-план'});
+    new Setting(containerEl).setName('Импорт постов из КП')
+      .setDesc('Создаёт заметки по шаблону и добавляет недостающие карточки на доску «Информатик БУ».')
+      .addButton(button => button.setButtonText('Открыть импорт').onClick(() => plugin.openContentPlanImport()));
     containerEl.createEl('h3', {text: 'Прогноз дохода'});
     new Setting(containerEl)
       .setName('Моё имя в бухгалтерии')
@@ -2189,7 +2587,19 @@ module.exports = class Busya extends TelegramPublisher {
     this.addSettingTab(new ForecastSettings(this.app, this));
     this.addRibbonIcon('wallet', 'Прогноз дохода КП', () => void this.openForecast());
     this.addCommand({ id: 'open', name: 'Открыть прогноз дохода', callback: () => void this.openForecast() });
+    this.addCommand({ id: 'import-content-plan', name: 'Импортировать посты из КП', callback: () => this.openContentPlanImport() });
     this.app.workspace.onLayoutReady(() => void this.openForecast(false));
+  }
+
+  openContentPlanImport() {
+    this.contentPlanImport ??= new ContentPlanImportModal(this.app);
+    if (this.contentPlanImport.contentEl.isConnected || this.contentPlanImport.busy) return;
+    this.contentPlanImport.open();
+  }
+
+  onunload() {
+    this.contentPlanImport?.close();
+    super.onunload();
   }
 
   async openForecast(reveal = true) {
