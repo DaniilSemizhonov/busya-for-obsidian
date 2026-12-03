@@ -1,9 +1,9 @@
 {
   "id": "busya",
   "name": "Busya",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "minAppVersion": "1.11.4",
-  "description": "Прогноз дохода и публикации в Telegram.",
+  "description": "Импорт постов из КП, прогноз дохода и публикации в Telegram.",
   "author": "Daniil Semizhonov",
   "isDesktopOnly": false
 }
