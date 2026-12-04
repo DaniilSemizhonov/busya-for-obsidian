@@ -1,0 +1,9 @@
+{
+  "background": "linear-gradient(140deg, #edd5b5 0%, #d0ae83 49%, #a98657 100%)",
+  "panel": "#f3ede4",
+  "foreground": "#28231c",
+  "muted": "#645d53",
+  "highlight": "github",
+  "layout": {"padding": 118, "font_size": 28, "radius": 34},
+  "stylesheet": "sand.css"
+}

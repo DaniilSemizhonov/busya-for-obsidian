@@ -1,0 +1,22 @@
+name: Релиз Busya для BRAT
+on:
+  push:
+    tags: ['[1-9]*.*.*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Собрать и опубликовать Busya
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(node -p "require('./manifest.json').version")" = "$GITHUB_REF_NAME"
+          node --check main.js
+          mkdir -p "$RUNNER_TEMP/package/busya"
+          cp main.js manifest.json styles.css busya.png "$RUNNER_TEMP/package/busya/"
+          (cd "$RUNNER_TEMP/package" && zip -qr "$GITHUB_WORKSPACE/Busya.zip" busya)
+          unzip -tq Busya.zip
+          gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css Busya.zip --verify-tag --title "Busya $GITHUB_REF_NAME" --generate-notes

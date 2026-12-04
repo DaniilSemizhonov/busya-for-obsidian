@@ -1,0 +1,9 @@
+{
+  "background": "linear-gradient(135deg, #ca2a8d, #9132bb 58%, #6038ea)",
+  "panel": "#e5cdee",
+  "foreground": "#302739",
+  "muted": "#4c4258",
+  "highlight": "github",
+  "layout": {"padding": 108, "font_size": 25, "radius": 32},
+  "stylesheet": "minus-error.css"
+}

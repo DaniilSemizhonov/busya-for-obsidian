@@ -842,7 +842,8 @@ class PublicationModal extends import_obsidian3.Modal {
       themeField.hidden = !this.minusError && !codeAsImage?.checked;
       if (captionField) captionField.hidden = codeAsImage?.checked === false && !tasks.some((task) => task.image);
     };
-    const inputs = {channel, timezone, date, start, interval, delay, codeAsImage, theme, caption};
+    const imageBelow = this.minusError ? labeled(extra, "Картинка под текстом").createEl("input", {type: "checkbox"}) : void 0;
+    const inputs = {channel, timezone, date, start, interval, delay, codeAsImage, theme, caption, imageBelow};
     for (const [name, input] of Object.entries(inputs)) {
       if (!input || settings[name] === undefined) continue;
       if (input.type === "checkbox") input.checked = settings[name];
@@ -898,6 +899,7 @@ class PublicationModal extends import_obsidian3.Modal {
         failure(result, new Error(problems.join("\n")));
         return;
       }
+      const captionAbove = imageBelow?.checked || (!captionField?.hidden && caption?.value === "above");
       const batch = {
         source_file: this.file.path,
         tasks: structuredClone(tasks),
@@ -908,7 +910,7 @@ class PublicationModal extends import_obsidian3.Modal {
         interval: interval.valueAsNumber,
         quiz_delay: delay?.valueAsNumber ?? 1,
         theme: theme.value,
-        ...caption?.value === "above" && !captionField?.hidden ? { caption_above: true } : {},
+        ...(captionAbove ? { caption_above: true } : {}),
         ...codeAsImage?.checked === false ? { code_as_image: false } : {}
       };
       const loading = result.createEl("p", { text: "\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u044E \u0440\u0430\u0441\u043F\u0438\u0441\u0430\u043D\u0438\u0435\u2026" });
@@ -965,28 +967,13 @@ class PublicationModal extends import_obsidian3.Modal {
           if (task.code) card.createEl("pre").createEl("code", { text: task.code.source.trimEnd() });
         }
         if (message.kind !== "photo" && message.kind !== "rich") continue;
-        const caption = "question" in task ? task.preamble || task.title : task.title;
-        if (batch.caption_above) card.createEl("p", { text: caption, cls: "otp-caption" });
+        if (batch.caption_above) this.showCaption(card, task);
         if (message.image_url) {
           imageJobs.push({ path: message.image_url, target: card.createDiv("otp-image") });
         } else if (task.code) {
           card.createEl("pre", { text: task.code.source });
         }
-        if ("blocks" in task) {
-          for (const block of task.blocks) {
-            if (typeof block === "string") {
-              card.createEl("p", { text: block, cls: "otp-caption" });
-              continue;
-            }
-            const table = card.createEl("table", { cls: "otp-table" });
-            for (const [index, cells] of block.rows.entries()) {
-              const row = table.createEl("tr");
-              for (const text of cells) row.createEl(index === 0 ? "th" : "td", { text });
-            }
-          }
-        } else if (!batch.caption_above) {
-          card.createEl("p", { text: caption, cls: "otp-caption" });
-        }
+        if (!batch.caption_above) this.showCaption(card, task);
       }
       if ("blocks" in task) continue;
       if (task.code || task.question !== task.title) card.createEl("p", { text: task.question });
@@ -1007,6 +994,20 @@ class PublicationModal extends import_obsidian3.Modal {
       }
       this.images.push(src);
       target.createEl("img", { attr: { src, alt: "\u0418\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435 \u0437\u0430\u0434\u0430\u043D\u0438\u044F" } });
+    }
+  }
+  showCaption(card, task) {
+    const blocks = "blocks" in task ? task.blocks : [task.preamble || task.title];
+    for (const block of blocks) {
+      if (typeof block === "string") {
+        card.createEl("p", { text: block, cls: "otp-caption" });
+        continue;
+      }
+      const table = card.createEl("table", { cls: "otp-table" });
+      for (const [index, cells] of block.rows.entries()) {
+        const row = table.createEl("tr");
+        for (const text of cells) row.createEl(index === 0 ? "th" : "td", { text });
+      }
     }
   }
   async trackReceipt(api, id, status, generation) {
@@ -1052,6 +1053,7 @@ class PublicationModal extends import_obsidian3.Modal {
       const scheduled = await api.schedule(saved.id);
       if (!current()) return;
       this.finished = true;
+      this.summary.setText("Отправлено");
       this.body.inert = false;
       this.preview.empty();
       this.body.empty();
@@ -1063,7 +1065,7 @@ class PublicationModal extends import_obsidian3.Modal {
         this.plugin.queue(batch.channel_id);
       });
       action(this.body, "Статус подборки", () => new StatusDialog(this.app, api, [{id: saved.id, path: file.path, server: api.base}]).open());
-      this.sendButton.parentElement.hidden = true;
+      this.sendButton.remove();
       this.releaseImages();
     } catch (error) {
       if (!current()) return;
@@ -1509,7 +1511,7 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
       menu.addItem(item => item.setTitle(publishLabel).setIcon("send").onClick(() => this.plan(false, undefined, file)));
     }));
     this.registerEditorExtension(publicationHighlight);
-    
+
     this.addRibbonIcon("calendar-clock", "\u041E\u0442\u043B\u043E\u0436\u043A\u0430 Telegram", () => void this.queue());
     this.addCommand({ id: "schedule-note", name: publishLabel, callback: () => this.plan() });
     this.addCommand({ id: "schedule-minus-error", name: "Telegram: \u0417\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u0442\u044C \xAB\u041C\u0438\u043D\u0443\u0441 \u043E\u0448\u0438\u0431\u043A\u0430\xBB", callback: () => this.plan(true) });

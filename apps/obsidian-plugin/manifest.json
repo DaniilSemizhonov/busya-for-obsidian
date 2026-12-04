@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-telegram-publisher",
+  "name": "Telegram Publisher",
+  "version": "0.6.4",
+  "minAppVersion": "1.11.4",
+  "description": "Панель отложки Telegram, текстовые посты и викторины из заметок Obsidian.",
+  "author": "DaniilSemizhonov",
+  "isDesktopOnly": false
+}

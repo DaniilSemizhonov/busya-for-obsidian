@@ -1,0 +1,20 @@
+article {
+  background: linear-gradient(135deg, #f1cce7, #dfcef7);
+  box-shadow: 0 24px 46px #2d114d66;
+}
+header {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 75px;
+  padding: 15px 105px 6px;
+  text-align: center;
+  font: 500 21px/1.3 system-ui, sans-serif;
+}
+.window-dots { position: absolute; left: 29px; top: 27px; display: flex; gap: 15px; }
+.window-dots span { width: 24px; height: 24px; border-radius: 50%; background: #b99bb8; }
+pre { padding: 16px 29px 28px; line-height: 1.48; }
+.hljs-keyword, .hljs-literal, .hljs-operator { color: #265eb6; }
+.hljs-built_in, .hljs-title.function_ { color: #b52463; }
+.hljs-number { color: #006c74; }
+.hljs-string, .hljs-comment { color: #655078; }

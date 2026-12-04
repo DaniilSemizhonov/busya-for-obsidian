@@ -1,0 +1,105 @@
+.otp-dialog .otp-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--size-4-3);
+}
+.otp-dialog .otp-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  min-width: 0;
+}
+.otp-dialog .otp-field input,
+.otp-dialog .otp-field select,
+.otp-dialog .otp-field textarea {
+  width: 100%;
+}
+.otp-dialog .otp-field textarea {
+  resize: vertical;
+}
+.otp-dialog .otp-field[hidden] {
+  display: none;
+}
+.otp-dialog .otp-field input[type="checkbox"] {
+  align-self: flex-start;
+  width: auto;
+}
+.otp-queue select {
+  max-width: 100%;
+}
+.otp-queue .otp-post-text {
+  white-space: pre-wrap;
+}
+.otp-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  margin-block: var(--size-4-3);
+}
+.otp-dialog .otp-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: var(--size-4-3);
+  margin-block: var(--size-4-2);
+  overflow-wrap: anywhere;
+}
+.otp-dialog .otp-card h4 {
+  margin-block: 0 var(--size-4-2);
+}
+.otp-dialog .otp-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-block: var(--size-4-2);
+}
+.otp-dialog .otp-card pre,
+.otp-dialog .otp-caption {
+  white-space: pre-wrap;
+}
+.otp-dialog .otp-table {
+  border-collapse: collapse;
+}
+.otp-dialog .otp-table th,
+.otp-dialog .otp-table td {
+  border: 1px solid var(--background-modifier-border);
+  padding: var(--size-4-1) var(--size-4-2);
+  text-align: start;
+}
+.otp-dialog .otp-muted {
+  color: var(--text-muted);
+}
+.otp-dialog .otp-error {
+  color: var(--text-error);
+  white-space: pre-wrap;
+}
+.otp-dialog .otp-correct {
+  color: var(--text-success);
+  font-weight: var(--font-semibold);
+}
+
+/* Shared palette for the note editor and publication review, in light and dark themes. */
+.otp-source-post, .otp-source-condition { border-inline-start: 3px solid var(--color-blue); background: color-mix(in srgb, var(--color-blue) 10%, transparent); }
+.otp-source-quiz, .otp-source-code { border-inline-start: 3px solid var(--color-purple); background: color-mix(in srgb, var(--color-purple) 10%, transparent); }
+.otp-source-explanation, .otp-source-answer { border-inline-start: 3px solid var(--color-green); background: color-mix(in srgb, var(--color-green) 10%, transparent); }
+.otp-dialog details .otp-field { padding: var(--size-4-2); margin-block: var(--size-4-2); }
+.otp-dialog details summary { cursor: pointer; font-weight: var(--font-semibold); }
+
+.otp-modal { width: min(48rem, 95vw); }
+.otp-dialog, .otp-queue { min-width: 0; overflow-wrap: anywhere; }
+.otp-dialog details textarea { box-sizing: border-box; }
+.otp-dialog .otp-table { display: block; max-width: 100%; overflow-x: auto; }
+.otp-queue .otp-controls > select { min-width: 0; }
+
+@media (max-width: 600px) {
+  .otp-dialog .otp-fields { grid-template-columns: minmax(0, 1fr); }
+  .otp-dialog input, .otp-dialog select, .otp-dialog textarea,
+  .otp-queue select { min-height: 44px; font-size: 16px; max-width: 100%; }
+  .otp-dialog button, .otp-queue button { min-height: 44px; height: auto; white-space: normal; padding-block: 10px; }
+  .otp-dialog .otp-controls, .otp-queue .otp-controls { align-items: stretch; }
+  .otp-dialog .otp-controls > *, .otp-queue .otp-controls > * { flex: 1 1 100%; }
+  .otp-dialog details summary { padding-block: 12px; }
+  .otp-dialog .otp-card { padding: var(--size-4-2); }
+}
+.is-mobile .otp-modal { width: 100%; max-width: 100%; }
+.is-mobile .otp-modal .modal-content { padding-bottom: max(var(--size-4-4), env(safe-area-inset-bottom)); }

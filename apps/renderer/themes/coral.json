@@ -1,0 +1,9 @@
+{
+  "background": "linear-gradient(140deg, #ff6063 0%, #c44c4d 48%, #713331 100%)",
+  "panel": "#f3d5d4",
+  "foreground": "#564748",
+  "muted": "#887172",
+  "highlight": "github",
+  "layout": {"padding": 112, "font_size": 26, "radius": 32},
+  "stylesheet": "coral.css"
+}
