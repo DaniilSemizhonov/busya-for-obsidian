@@ -19,4 +19,14 @@ jobs:
           cp main.js manifest.json styles.css busya.png "$RUNNER_TEMP/package/busya/"
           (cd "$RUNNER_TEMP/package" && zip -qr "$GITHUB_WORKSPACE/Busya.zip" busya)
           unzip -tq Busya.zip
-          gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css Busya.zip --verify-tag --title "Busya $GITHUB_REF_NAME" --generate-notes
+          assets=(main.js manifest.json styles.css Busya.zip)
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --title "Busya $GITHUB_REF_NAME" --generate-notes ||
+              gh release view "$GITHUB_REF_NAME" >/dev/null
+          fi
+          uploaded=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+          for file in "${assets[@]}"; do
+            if ! grep -Fxq "$file" <<< "$uploaded"; then
+              gh release upload "$GITHUB_REF_NAME" "$file"
+            fi
+          done
