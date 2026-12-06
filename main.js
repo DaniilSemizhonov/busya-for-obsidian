@@ -332,7 +332,7 @@ function recognizeNote(markdown) {
     }
     if (/^\s*>/.test(line)) continue;
     const start = /^(?:\*\*(\d+)\\?[.)]\*\*|(?:\*\*)?(\d+)\\?[.)](?:\*\*)?)\s+(.+)$/.exec(line);
-    if (start && /викторин|правки|текст поста/.test(section)) {
+    if (start && (!current || current.options.length > 0 || explanation) && /викторин|правки|текст поста/.test(section)) {
       finish();
       current = { title: "", question: "", options: [], correct_index: -1, explanation: "", preamble: "", code: null };
       body.push({ text: start[3], line: i });
@@ -357,7 +357,7 @@ function recognizeNote(markdown) {
         explanation = true;
         current.explanation = exp[1];
       } else if (explanation) current.explanation += "\n" + line;
-      else if (!current.options.length) body.push({ text: line, line: i });
+      else if (!current.options.length) body.push({ text: line.replace(/^(\s*\d+)\\([.)])(?=\s)/, "$1$2"), line: i });
       if (explanation) regions.push({ from: i, to: i, kind: "explanation" });
     } else if (section === "\u0442\u0435\u043A\u0441\u0442 \u043F\u043E\u0441\u0442\u0430" && line.trim()) {
       posts.push(line);
@@ -369,6 +369,26 @@ function recognizeNote(markdown) {
   for (const quiz of quizzes) quiz.explanation = quiz.explanation.trim();
   if (quizzes.length && posts.length) quizzes[0].preamble = [posts.join("\n"), quizzes[0].preamble].filter(Boolean).join("\n\n");
   return { quizzes, regions, errors };
+}
+function validateQuiz(task, issue) {
+  const length = (value) => Array.from(value).length;
+  const questionLength = length(task.question);
+  if (!questionLength) issue("question", "введите текст вопроса");
+  if (questionLength > 255) issue("question", `в вопросе ${questionLength} из 255 символов. Сократите его или перенесите условие в отдельный пост перед вопросом`);
+  const explanationLength = length(task.explanation);
+  if (!explanationLength) issue("explanation", "добавьте пояснение после вариантов, начав строку с «Пояснение.»");
+  if (explanationLength > 200) issue("explanation", `в пояснении ${explanationLength} из 200 символов. Уберите минимум ${explanationLength - 200} симв.`);
+  const lines = task.explanation.split("\n").length;
+  if (lines > 3) issue("explanation", `в пояснении строк: ${lines}. Объедините их, чтобы осталось не больше трёх`);
+  if (task.options.length < 2) issue("options", "добавьте минимум два варианта, каждый на своей строке с меткой «а)», «б)» и далее");
+  if (task.options.length > 12) issue("options", `вариантов: ${task.options.length}. Оставьте до 12`);
+  task.options.forEach((value, i) => {
+    if (!value.trim()) issue("options", `заполните вариант № ${i + 1} или удалите пустую строку`);
+    if (length(value) > 100) issue("options", `сократите вариант № ${i + 1} до 100 символов (сейчас ${length(value)})`);
+  });
+  if (task.options.length >= 2 && (!Number.isInteger(task.correct_index) || task.correct_index < 0 || task.correct_index >= task.options.length)) {
+    issue("options", task.correct_index === -2 ? "отмечено несколько ответов. Оставьте ✅ у одного варианта" : "выберите правильный вариант в карточке или поставьте ✅ рядом с ним в заметке");
+  }
 }
 function quizIdentity(question, index) {
   let hash = 0xcbf29ce484222325n;
@@ -733,7 +753,7 @@ class PublicationModal extends import_obsidian3.Modal {
         input.value = task[key] ?? "";
         const counter = field.createSpan();
         const update = () => {
-          const length = input.value.trim().length;
+          const length = Array.from(input.value.trim()).length;
           counter.setText(`${length} / ${limit}`);
           counter.toggleClass("otp-error", length > limit);
         };
@@ -884,16 +904,13 @@ class PublicationModal extends import_obsidian3.Modal {
           problems.push(`Вопрос ${i + 1}: ${message}.`);
         };
         Object.values(controls).forEach(el => el.removeAttribute("aria-invalid"));
-        if (!task.question || task.question.length > 255) issue("question", "длина вопроса от 1 до 255 символов");
-        if (!task.explanation || task.explanation.length > 200 || task.explanation.split("\n").length > 3) issue("explanation", "пояснение до 200 символов и трёх строк");
+        validateQuiz(task, issue);
         if ((task.preamble?.length ?? 0) > 4096) issue("preamble", "текст длиннее 4096 символов");
         if (task.code) {
           const caption = task.preamble || task.title;
           if (codeAsImage?.checked === false && caption.length + 2 + task.code.source.trimEnd().length > 4096) issue("preamble", "текст с кодом длиннее 4096 символов");
           if (codeAsImage?.checked !== false && caption.length > 1024) issue("preamble", "подпись длиннее 1024 символов");
         }
-        if (task.options.length < 2 || task.options.length > 12 || task.options.some(v => !v || v.length > 100)) issue("options", "нужно 2–12 вариантов длиной 1–100 символов");
-        if (!Number.isInteger(task.correct_index) || !task.options[task.correct_index]) issue("options", "отметьте правильный ответ");
       }
       if (problems.length) {
         failure(result, new Error(problems.join("\n")));

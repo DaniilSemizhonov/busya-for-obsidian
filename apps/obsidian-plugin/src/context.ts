@@ -67,7 +67,7 @@ export function recognizeNote(markdown: string) {
     }
     if (/^\s*>/.test(line)) continue;
     const start = /^(?:\*\*(\d+)\\?[.)]\*\*|(?:\*\*)?(\d+)\\?[.)](?:\*\*)?)\s+(.+)$/.exec(line);
-    if (start && /викторин|правки|текст поста/.test(section)) {
+    if (start && (!current || current.options.length > 0 || explanation) && /викторин|правки|текст поста/.test(section)) {
       finish(); current = { title: "", question: "", options: [], correct_index: -1, explanation: "", preamble: "", code: null };
       body.push({ text: start[3], line: i }); continue;
     }
@@ -87,7 +87,7 @@ export function recognizeNote(markdown: string) {
       const exp = /^(?:\*\*)?Пояснение[.:](?:\*\*)?\s*(.*)$/i.exec(line);
       if (exp) { explanation = true; current.explanation = exp[1]; }
       else if (explanation) current.explanation += "\n" + line;
-      else if (!current.options.length) body.push({ text: line, line: i });
+      else if (!current.options.length) body.push({ text: line.replace(/^(\s*\d+)\\([.)])(?=\s)/, "$1$2"), line: i });
       if (explanation) regions.push({ from: i, to: i, kind: "explanation" });
     } else if (section === "текст поста" && line.trim()) {
       posts.push(line); regions.push({ from: i, to: i, kind: "post" });
@@ -101,6 +101,26 @@ export function recognizeNote(markdown: string) {
 }
 
 /** Stable identity, not a security digest. Works in mobile WebViews without SubtleCrypto. */
+export function validateQuiz(task: Pick<DraftQuiz, "question" | "options" | "explanation" | "correct_index">, issue: (field: "question" | "explanation" | "options", message: string) => void) {
+  const length = (value: string) => Array.from(value).length;
+  const questionLength = length(task.question);
+  if (!questionLength) issue("question", "введите текст вопроса");
+  if (questionLength > 255) issue("question", `в вопросе ${questionLength} из 255 символов. Сократите его или перенесите условие в отдельный пост перед вопросом`);
+  const explanationLength = length(task.explanation);
+  if (!explanationLength) issue("explanation", "добавьте пояснение после вариантов, начав строку с «Пояснение.»");
+  if (explanationLength > 200) issue("explanation", `в пояснении ${explanationLength} из 200 символов. Уберите минимум ${explanationLength - 200} симв.`);
+  const lines = task.explanation.split("\n").length;
+  if (lines > 3) issue("explanation", `в пояснении строк: ${lines}. Объедините их, чтобы осталось не больше трёх`);
+  if (task.options.length < 2) issue("options", "добавьте минимум два варианта, каждый на своей строке с меткой «а)», «б)» и далее");
+  if (task.options.length > 12) issue("options", `вариантов: ${task.options.length}. Оставьте до 12`);
+  task.options.forEach((value, i) => {
+    if (!value.trim()) issue("options", `заполните вариант № ${i + 1} или удалите пустую строку`);
+    if (length(value) > 100) issue("options", `сократите вариант № ${i + 1} до 100 символов (сейчас ${length(value)})`);
+  });
+  if (task.options.length >= 2 && (!Number.isInteger(task.correct_index) || task.correct_index < 0 || task.correct_index >= task.options.length)) {
+    issue("options", task.correct_index === -2 ? "отмечено несколько ответов. Оставьте ✅ у одного варианта" : "выберите правильный вариант в карточке или поставьте ✅ рядом с ним в заметке");
+  }
+}
 export function quizIdentity(question: string, index: number): string {
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(question)) {

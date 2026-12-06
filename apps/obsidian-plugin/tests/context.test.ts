@@ -77,3 +77,19 @@ test("code after a numbered question keeps its language, indentation and surroun
   assert.equal(quizzes[1].code, null);
   assert.equal(quizzes[1].preamble, "");
 });
+
+test("numbered commands stay inside the question with or without a question heading", () => {
+  for (const dot of [".", "\\."]) {
+    const body = `У исполнителя две команды.\n1${dot} Прибавь 2.\n2${dot} Умножь на 3.\nКакой результат?\n\nа) 15\nб) 11 ✅\nПояснение. Получаем 11.`;
+    for (const heading of ["", "## Вопрос 2\n"]) {
+      const { quizzes } = recognizeNote(`# Викторина\n1${dot} ${body}\n${heading}2${dot} ${body}`);
+      assert.equal(quizzes.length, 2);
+      for (const quiz of quizzes) {
+        assert.equal(quiz.question, "У исполнителя две команды.\n1. Прибавь 2.\n2. Умножь на 3.\nКакой результат?");
+        assert.deepEqual(quiz.options, ["15", "11"]);
+        assert.equal(quiz.correct_index, 1);
+        assert.equal(quiz.explanation, "Получаем 11.");
+      }
+    }
+  }
+});

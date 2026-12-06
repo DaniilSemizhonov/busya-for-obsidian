@@ -1,3 +1,4 @@
+import { validateQuiz } from "./context.ts";
 import { ItemView, Modal, Notice, type App, type TFile, type WorkspaceLeaf } from "obsidian";
 import { PublisherApi } from "./api.ts";
 import { prepareNote } from "./note.ts";
@@ -162,7 +163,7 @@ export class PlanningDialog extends Modal {
         input.value = task[key] ?? "";
         const counter = field.createSpan();
         const update = () => {
-          const length = input.value.trim().length;
+          const length = Array.from(input.value.trim()).length;
           counter.setText(`${length} / ${limit}`);
           counter.toggleClass("otp-error", length > limit);
         };
@@ -249,8 +250,7 @@ export class PlanningDialog extends Modal {
       const problems = tasks.flatMap((task, index) => {
         if (!("question" in task)) return [];
         const errors: string[] = [];
-        if (!task.question || task.question.length > 255) errors.push("вопрос должен содержать от 1 до 255 символов");
-        if (!task.explanation || task.explanation.length > 200 || task.explanation.split("\n").length > 3) errors.push("пояснение должно содержать от 1 до 200 символов и не больше трёх строк");
+        validateQuiz(task, (_, message) => errors.push(message));
         if ((task.preamble?.length ?? 0) > 4096) errors.push("отдельный пост длиннее 4096 символов");
         if (task.code) {
           const caption = task.preamble || task.title;
@@ -258,8 +258,6 @@ export class PlanningDialog extends Modal {
             if (caption.length + 2 + task.code.source.trimEnd().length > 4096) errors.push("текст вместе с кодом длиннее 4096 символов");
           } else if (caption.length > 1024) errors.push("подпись к изображению длиннее 1024 символов");
         }
-        if (task.options.length < 2 || task.options.length > 12 || task.options.some(option => !option || option.length > 100)) errors.push("нужно от 2 до 12 вариантов, каждый от 1 до 100 символов");
-        if (!Number.isInteger(task.correct_index) || task.correct_index < 0 || task.correct_index >= task.options.length) errors.push("укажите один правильный вариант");
         return errors.map(error => `Вопрос ${index + 1}: ${error}.`);
       });
       if (problems.length) { drafts.open = true; failure(result, new Error(problems.join("\n"))); return; }
