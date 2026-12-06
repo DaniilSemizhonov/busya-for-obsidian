@@ -1146,7 +1146,7 @@ var StatusDialog = class extends import_obsidian3.Modal {
       const [batch, messages] = await Promise.all([this.api.batch(id), this.api.messages(id)]);
       if (!current()) return;
       panel.empty();
-      panel.createEl("p", { text: `${states[batch.status] ?? batch.status} \xB7 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E ${messages.filter((item) => item.status === "scheduled").length} \u0438\u0437 ${messages.length}` });
+      panel.createEl("p", { text: `${states[batch.status] ?? batch.status} \xB7 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E ${messages.filter((item) => ["scheduled", "published"].includes(item.status)).length} \u0438\u0437 ${messages.length}` });
       for (const message of messages) {
         const card = panel.createDiv("otp-card");
         const task = batch.payload.tasks.find((item) => item.external_id === message.task_id);

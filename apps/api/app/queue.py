@@ -112,7 +112,7 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout):
         channel.published = published
         channel.refresh_requested = False
         rows = db.scalars(select(Message).where(
-            Message.channel_id == peer_id, Message.verified_at.is_not(None),
+            Message.channel_id == peer_id,
             Message.telegram_id.is_not(None), Message.status.in_(("scheduled", "uncertain")),
         )).all()
         tracked_ids = {row.telegram_id for row in rows}
@@ -123,11 +123,17 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout):
             payload = db.get(Batch, row.batch_id).payload
             task = message_content(row, payload)
             caption_above = payload.get("caption_above", False)
-            if any(
-                message.from_scheduled and int(message.date.timestamp()) >= row.verified_at
-                and matches_task(row, task, message, caption_above=caption_above) for message in visible
-            ):
+            # Without an earlier verification, only trust the original time slot.
+            candidates = [
+                message for message in visible if message.from_scheduled
+                and (int(message.date.timestamp()) == row.scheduled_at if row.verified_at is None
+                     else int(message.date.timestamp()) >= row.verified_at)
+                and matches_task(row, task, message, caption_above=caption_above)
+            ]
+            if len(candidates) == 1:
                 set_message(db, row.id, "published", delete_requested=False, replacement=None, error=None)
+            elif row.verified_at is None:
+                continue
             elif row.scheduled_at > checked_at + DELETE_LEAD and (
                 len(recent) < HISTORY_LIMIT or oldest < row.verified_at
             ) and not any(matches_task(row, task, message, caption_above=caption_above) for message in untracked):

@@ -103,7 +103,9 @@ def verify_scheduled_quiz(messages, peer_id, quiz, scheduled_at, expected_id=Non
         if message.date != scheduled_at or (expected_id is not None and message.id != expected_id):
             continue
         media = message.media
-        if not isinstance(media, types.MessageMediaPoll) or media.poll.question.text != quiz.question:
+        if not isinstance(media, types.MessageMediaPoll):
+            continue
+        if media.poll.question.text.split() != quiz.question.split():
             continue
         matches.append(message)
     if len(matches) != 1:

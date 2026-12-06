@@ -20,7 +20,7 @@ from app.db import Channel, Image, Message, database_sessions, utc_stamp
 from app.markdown import parse_note
 from app.planning import BatchInput, PlanError, digest, plan
 from app.queue import delete_task, refresh_queue
-from app.worker import process_one, recompute, recover
+from app.worker import process_one, recompute, reconcile_one, recover
 from test_telegram import FakeTelegram, PEER, PEER_ID
 
 
@@ -220,6 +220,29 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[0]["status"], "published")
         denied = self.client.post(f"/api/v1/scheduled/{PEER_ID}/delete/{messages[0]['id']}", headers=self.headers)
         self.assertEqual(denied.status_code, 409)
+
+    async def test_reconcile_published_poll_after_initial_check_failed(self):
+        batch_id = self.enqueue()
+        client = FakeTelegram()
+        peers = {PEER_ID: PEER}
+        await process_one(client, self.sessions, peers)
+        with self.sessions.begin() as db:
+            row = db.scalar(select(Message))
+            row.status, row.verified_at, row.error = "uncertain", None, "Ошибка сверки"
+        msg = client.message
+        client.message = None
+        msg.from_scheduled = True
+        msg.id = 730
+        msg.media.poll.question.text = msg.media.poll.question.text.replace(" ", "\n", 1)
+        client.published = [msg]
+        path = f"/api/v1/batches/{batch_id}"
+        self.client.post(path + "/reconcile", headers=self.headers)
+        await reconcile_one(client, self.sessions, peers)
+        recompute(self.sessions)
+        self.assertEqual(self.client.get(path, headers=self.headers).json()["status"], "published")
+        result = self.client.get(path + "/messages", headers=self.headers).json()[0]
+        self.assertIsNone(result["last_error"])
+        self.assertEqual(client.send_count, 1)
 
     async def test_edit_replaces_only_confirmed_poll_in_same_time_slot(self):
         batch_id = self.enqueue()

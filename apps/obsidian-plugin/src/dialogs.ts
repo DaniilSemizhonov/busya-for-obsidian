@@ -430,7 +430,7 @@ export class StatusDialog extends Modal {
       const [batch, messages] = await Promise.all([this.api.batch(id), this.api.messages(id)]);
       if (!current()) return;
       panel.empty();
-      panel.createEl("p", { text: `${states[batch.status] ?? batch.status} · подтверждено ${messages.filter(item => item.status === "scheduled").length} из ${messages.length}` });
+      panel.createEl("p", { text: `${states[batch.status] ?? batch.status} · подтверждено ${messages.filter(item => ["scheduled", "published"].includes(item.status)).length} из ${messages.length}` });
       for (const message of messages) {
         const card = panel.createDiv("otp-card");
         const task = batch.payload.tasks.find(item => item.external_id === message.task_id);
