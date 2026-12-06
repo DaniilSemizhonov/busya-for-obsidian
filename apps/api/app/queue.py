@@ -94,8 +94,9 @@ def mark_removed(db, row):
             set_message(db, sibling.id, "removed", delete_requested=False, error=None)
 
 
-async def refresh_queue(client, sessions, peer_id, peer, timeout):
-    scheduled = await asyncio.wait_for(scheduled_history(client, peer), timeout)
+async def refresh_queue(client, sessions, peer_id, peer, timeout, *, scheduled=None):
+    if scheduled is None:
+        scheduled = await asyncio.wait_for(scheduled_history(client, peer), timeout)
     checked_at = utc_stamp()
     recent = await asyncio.wait_for(read_recent(client, peer), timeout)
     visible = visible_messages(recent)
@@ -134,7 +135,7 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout):
                 set_message(db, row.id, "published", delete_requested=False, replacement=None, error=None)
             elif row.verified_at is None:
                 continue
-            elif row.scheduled_at > checked_at + DELETE_LEAD and (
+            elif not row.warning and row.scheduled_at > checked_at + DELETE_LEAD and (
                 len(recent) < HISTORY_LIMIT or oldest < row.verified_at
             ) and not any(matches_task(row, task, message, caption_above=caption_above) for message in untracked):
                 mark_removed(db, row)

@@ -33,7 +33,7 @@ export interface Preview { messages: Planned[]; first_at: string; last_at: strin
 export interface Batch { id: string; status: string; payload: BatchInput }
 export interface BatchMessage {
   id: string; task_id: string; kind: string; status: string; scheduled_at: string;
-  telegram_scheduled_id: number | null; attempt_count: number; last_error: string | null;
+  telegram_scheduled_id: number | null; attempt_count: number; warning?: string | null; last_error: string | null;
 }
 export interface QueueEntry { id: number; kind: string; text: string | null; scheduled_at: string }
 export interface ScheduledEntry extends QueueEntry {

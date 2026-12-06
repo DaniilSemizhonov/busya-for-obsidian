@@ -111,8 +111,18 @@ def verify_scheduled_quiz(messages, peer_id, quiz, scheduled_at, expected_id=Non
     if len(matches) != 1:
         raise TelegramCheckError("В отложке не найдено ровно одно соответствующее сообщение.")
     message = matches[0]
+    return check_quiz_content(message, quiz)
+
+
+def check_quiz_content(message, quiz):
+    if not isinstance(message.media, types.MessageMediaPoll):
+        raise TelegramCheckError("Тип сообщения отличается: ожидалась викторина.")
     poll = message.media.poll
     results = message.media.results
+    if poll.question.text.split() != quiz.question.split():
+        raise TelegramCheckError("Текст вопроса в Telegram отличается от текста в подборке.")
+    if tuple(answer.text.text for answer in poll.answers) != quiz.answers:
+        raise TelegramCheckError("Варианты ответа в Telegram отличаются от вариантов в подборке.")
     if (
         not poll.quiz
         or poll.public_voters
@@ -120,7 +130,6 @@ def verify_scheduled_quiz(messages, peer_id, quiz, scheduled_at, expected_id=Non
         or poll.closed
         or poll.close_period is not None
         or poll.close_date is not None
-        or tuple(answer.text.text for answer in poll.answers) != quiz.answers
     ):
         raise TelegramCheckError("Параметры викторины в Telegram отличаются от отправленных.")
 

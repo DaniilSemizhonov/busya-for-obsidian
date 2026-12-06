@@ -17,7 +17,7 @@ from .rich import input_rich_message
 from .session import SessionInUse, connected_client, session_path
 from .telegram import (
     MIN_LEAD, TelegramCheckError, publishable_channels, quiz_request, response_scheduled_id,
-    scheduled_history, verify_scheduled_quiz,
+    scheduled_history, check_quiz_content,
 )
 
 
@@ -127,8 +127,21 @@ def verify(row, task, history, *, caption_above=False):
     if row.telegram_id is None:
         raise TelegramCheckError("Telegram не вернул ID сообщения. Нужна ручная сверка отложки.")
     if row.kind == "poll":
-        verify_scheduled_quiz(history, row.channel_id, task.quiz(), when(row), row.telegram_id)
-        return
+        matches = [msg for msg in history if isinstance(msg, types.Message)
+                   and msg.id == row.telegram_id and utils.get_peer_id(msg.peer_id) == row.channel_id]
+        if len(matches) != 1:
+            raise TelegramCheckError(f"Не удалось подтвердить ID {row.telegram_id} в отложке канала. "
+                                     "Проверьте отложку и выполните сверку.")
+        message = matches[0]
+        differences = []
+        if message.date != when(row):
+            differences.append(f"Время в Telegram: {message.date:%d.%m.%Y %H:%M:%S %z}, "
+                               f"в подборке: {when(row):%d.%m.%Y %H:%M:%S %z}.")
+        try:
+            check_quiz_content(message, task.quiz())
+        except TelegramCheckError as exc:
+            differences.append(str(exc))
+        return " ".join(differences) or None
     if not any(
         isinstance(message, types.Message) and message.id == row.telegram_id and message.date == when(row)
         and utils.get_peer_id(message.peer_id) == row.channel_id
@@ -144,14 +157,14 @@ def verify(row, task, history, *, caption_above=False):
 async def confirm(client, sessions, row, task, peer, *, caption_above=False):
     try:
         history = await history_for(client, sessions, row.channel_id, peer)
-        verify(row, task, history, caption_above=caption_above)
+        warning = verify(row, task, history, caption_above=caption_above)
     except TelegramCheckError as exc:
         status(sessions, row.id, "uncertain", error=str(exc))
     except (TimeoutError, OSError, errors.RPCError):
         status(sessions, row.id, "uncertain", error="Не удалось сверить сообщение с отложкой Telegram.")
         raise
     else:
-        status(sessions, row.id, "scheduled", verified_at=utc_stamp(), error=None)
+        status(sessions, row.id, "scheduled", verified_at=utc_stamp(), warning=warning, error=None)
 
 
 def assert_lead(row):
@@ -290,18 +303,22 @@ async def reconcile_one(client, sessions, peers):
         with sessions.begin() as db:
             db.get(Batch, batch.id).reconcile = False
         return
-    history = await refresh_queue(client, sessions, batch.channel_id, peer, CALL_TIMEOUT)
+    history = await history_for(client, sessions, batch.channel_id, peer)
+    ids = {message.id for message in history}
+    if any(row.telegram_id not in ids for row in rows):
+        await refresh_queue(client, sessions, batch.channel_id, peer, CALL_TIMEOUT, scheduled=history)
     with sessions.begin() as db:
         for row in rows:
-            if db.get(Message, row.id).status in {"removed", "published"}:
+            current = db.get(Message, row.id)
+            if current.delete_requested or current.status in {"removed", "published"}:
                 continue
             try:
-                verify(row, message_content(row, batch.payload), history,
-                       caption_above=batch.payload.get("caption_above", False))
+                warning = verify(row, message_content(row, batch.payload), history,
+                                 caption_above=batch.payload.get("caption_above", False))
             except TelegramCheckError as exc:
                 set_message(db, row.id, "uncertain", error=str(exc))
             else:
-                set_message(db, row.id, "scheduled", verified_at=utc_stamp(), replacement=None, error=None)
+                set_message(db, row.id, "scheduled", verified_at=utc_stamp(), replacement=None, warning=warning, error=None)
         db.get(Batch, batch.id).reconcile = False
 
 

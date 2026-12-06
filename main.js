@@ -1033,9 +1033,12 @@ class PublicationModal extends import_obsidian3.Modal {
       const batch = await api.batch(id);
       if (!current()) return;
       status.setText(states[batch.status] ?? batch.status);
-      if (["partial", "blocked", "uncertain", "retryable_error"].includes(batch.status)) {
+      if (["scheduled", "partial", "blocked", "uncertain", "retryable_error"].includes(batch.status)) {
         const messages = await api.messages(id);
         if (!current()) return;
+        for (const message of messages.filter(item => item.warning)) {
+          this.body.createDiv({text: `ID ${message.telegram_scheduled_id} · ${message.warning}`, cls: "otp-muted"});
+        }
         for (const message of messages.filter(item => item.last_error)) {
           failure(this.body, new Error(message.last_error));
         }
@@ -1153,6 +1156,7 @@ var StatusDialog = class extends import_obsidian3.Modal {
         card.createEl("strong", { text: task?.title ?? message.task_id });
         card.createDiv({ text: `${formatTime(message.scheduled_at, batch.payload.timezone)} \xB7 ${kindName(message.kind)} \xB7 ${states[message.status] ?? message.status}` });
         if (message.telegram_scheduled_id !== null) card.createDiv({ text: `ID \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F \u0432 Telegram ${message.telegram_scheduled_id}`, cls: "otp-muted" });
+        if (message.warning) card.createDiv({ text: message.warning, cls: "otp-muted" });
         if (message.last_error) card.createDiv({ text: message.last_error, cls: "otp-error" });
       }
       const controls = panel.createDiv("otp-controls");

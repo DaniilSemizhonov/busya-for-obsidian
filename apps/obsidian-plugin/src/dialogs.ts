@@ -437,6 +437,7 @@ export class StatusDialog extends Modal {
         card.createEl("strong", { text: task?.title ?? message.task_id });
         card.createDiv({ text: `${formatTime(message.scheduled_at, batch.payload.timezone)} · ${kindName(message.kind)} · ${states[message.status] ?? message.status}` });
         if (message.telegram_scheduled_id !== null) card.createDiv({ text: `ID сообщения в Telegram ${message.telegram_scheduled_id}`, cls: "otp-muted" });
+        if (message.warning) card.createDiv({ text: message.warning, cls: "otp-muted" });
         if (message.last_error) card.createDiv({ text: message.last_error, cls: "otp-error" });
       }
       const controls = panel.createDiv("otp-controls");

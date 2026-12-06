@@ -86,6 +86,7 @@ class Message(Base):
     status: Mapped[str]
     attempts: Mapped[int] = mapped_column(default=0)
     error: Mapped[str | None]
+    warning: Mapped[str | None]
     verified_at: Mapped[int | None]
     retry_at: Mapped[int | None]
     delete_requested: Mapped[bool] = mapped_column(default=False, server_default="0")
@@ -125,6 +126,7 @@ def database_sessions(url=None):
 def set_message(db, message_id, status, **changes):
     message = db.get(Message, message_id)
     message.status = status
+    message.warning = None
     for field, value in changes.items():
         setattr(message, field, value)
     db.add(OperationLog(batch_id=message.batch_id, message_id=message.id, event=status))

@@ -221,6 +221,37 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         denied = self.client.post(f"/api/v1/scheduled/{PEER_ID}/delete/{messages[0]['id']}", headers=self.headers)
         self.assertEqual(denied.status_code, 409)
 
+    async def test_confirm_by_channel_and_id_reports_differences_without_resending(self):
+        batch_id = self.enqueue()
+        peers = {PEER_ID: PEER}
+        client = FakeTelegram()
+        await process_one(client, self.sessions, peers)
+        path = f"/api/v1/batches/{batch_id}"
+        original_date = client.message.date
+        original_text = client.message.media.poll.question.text
+        client.message.date += timedelta(minutes=6)
+        client.message.media.poll.question.text = "Отредактированный вопрос?"
+
+        async def reconcile():
+            self.client.post(path + "/reconcile", headers=self.headers)
+            await reconcile_one(client, self.sessions, peers)
+            return self.client.get(path + "/messages", headers=self.headers).json()[0]
+
+        with patch("app.queue.read_recent", side_effect=AssertionError("Достаточно отложки")):
+            row = await reconcile()
+            self.assertEqual(row["status"], "scheduled")
+            self.assertIsNone(row["last_error"])
+            self.assertIn("Время", row["warning"])
+            self.assertIn("Текст вопроса", row["warning"])
+            response = self.client.post(f"/api/v1/scheduled/{PEER_ID}/delete/{row['id']}", headers=self.headers)
+            self.assertEqual(response.status_code, 409)
+            client.message.date = original_date
+            client.message.media.poll.question.text = original_text
+            self.assertIsNone((await reconcile())["warning"])
+            client.message.peer_id = types.PeerChannel(channel_id=999)
+            self.assertEqual((await reconcile())["status"], "uncertain")
+        self.assertEqual(client.send_count, 1)
+
     async def test_reconcile_published_poll_after_initial_check_failed(self):
         batch_id = self.enqueue()
         client = FakeTelegram()

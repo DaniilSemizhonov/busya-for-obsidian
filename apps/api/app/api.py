@@ -96,6 +96,7 @@ class MessageResult(BaseModel):
     scheduled_at: datetime
     telegram_scheduled_id: int | None
     attempt_count: int
+    warning: str | None
     last_error: str | None
 
 
@@ -333,6 +334,8 @@ def create_app(sessions=None, token=None):
         if (row is None or row.channel_id != channel_id or row.kind != "poll"
                 or row.status != "scheduled" or row.telegram_id != revision.expected_telegram_id):
             raise HTTPException(409, "Викторина изменилась или исчезла из отложки. Выполните сверку.")
+        if row.warning:
+            raise HTTPException(409, "Викторина отличается от подборки. Проверьте её в отложке Telegram.")
         if row.scheduled_at <= utc_stamp() + REPLACE_LEAD:
             raise HTTPException(409, "Для замены до публикации должно оставаться больше трёх минут.")
         fields = revision.model_dump(exclude={"expected_telegram_id"})
@@ -361,6 +364,8 @@ def create_app(sessions=None, token=None):
         if any(row.delete_requested or row.status not in {"scheduled", "blocked", "published"} for row in rows):
             raise HTTPException(409, "У задания ещё есть сообщения в обработке или с неопределённым статусом.")
         pending = [row for row in rows if row.status == "scheduled"]
+        if any(row.warning for row in pending):
+            raise HTTPException(409, "Сообщение отличается от подборки. Проверьте его в отложке Telegram.")
         if any(row.telegram_id is None or row.scheduled_at <= utc_stamp() + DELETE_LEAD for row in pending):
             raise HTTPException(409, "До публикации меньше минуты или Telegram не подтвердил ID сообщения.")
         changed = db.execute(update(Message).where(
@@ -486,7 +491,7 @@ def create_app(sessions=None, token=None):
         return [
             MessageResult(id=row.id, task_id=row.external_id, kind=row.kind, status=row.status,
                           scheduled_at=utc(row.scheduled_at), telegram_scheduled_id=row.telegram_id,
-                          attempt_count=row.attempts, last_error=row.error)
+                          attempt_count=row.attempts, last_error=row.error, warning=row.warning)
             for row in db.scalars(select(Message).where(Message.batch_id == batch.id).order_by(Message.scheduled_at))
         ]
 
