@@ -35,7 +35,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
-    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:e9e5ef5ecb0fdd48ba261b5cf1c7445e3b287c2ba5882084197ae8f3df8e4674
+    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:2fa2b19045ce51f2b833fbd2370de039404828954c7358b63e2c6b644ccfbddf
   worker:
     restart: unless-stopped
     init: true
@@ -73,7 +73,7 @@ services:
       interval: 20s
       timeout: 5s
       retries: 3
-    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:e9e5ef5ecb0fdd48ba261b5cf1c7445e3b287c2ba5882084197ae8f3df8e4674
+    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:2fa2b19045ce51f2b833fbd2370de039404828954c7358b63e2c6b644ccfbddf
   renderer:
     restart: unless-stopped
     init: true
@@ -99,7 +99,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-renderer@sha256:96f66d41f377a3d758cdd9bff38cddc6c5df566c73722f621dec575855e8f97b
+    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-renderer@sha256:677cef877ffc5c233916717271c911cb5f598e93ffda74dafb8084b68a427b8e
 networks:
   renderer_internal:
     internal: true
