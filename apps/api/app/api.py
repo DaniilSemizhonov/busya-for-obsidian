@@ -15,9 +15,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .cli import allowed_channels
 from .db import Account, Batch, Channel, Image, Message, database_sessions, utc_stamp
-from .markdown import heading_identity, parse_note
+from .markdown import parse_note
 from .media import MAX_IMAGE, put_image, put_preview, render_png, render_task_png, renderer_languages, validate_image
-from .planning import BatchInput, Code, PollFields, PostInput, Digest, PlanError, PlannedMessage, ScheduleSlot, StrictModel, Task, digest, plan, slot_time
+from .planning import BatchInput, Code, PollFields, PostInput, Digest, PlanError, PlannedMessage, ScheduleSlot, StrictModel, digest, plan, slot_time
 from .queue import DELETE_LEAD, REPLACE_LEAD, message_content
 from .telegram import TelegramCheckError, new_random_id
 
@@ -201,39 +201,12 @@ def create_app(sessions=None, token=None):
                 int(item.scheduled_at.timestamp()) for item in planned
             }:
                 raise HTTPException(409, "В отложке Telegram уже занято одно из выбранных времён.")
-        # Include title IDs used by the old parser, before repeated headings were supported.
-        task_ids = {task.external_id for task in batch.tasks} | {
-            digest(heading_identity(task.title)) for task in batch.tasks if isinstance(task, Task)
-        }
         times = {int(item.scheduled_at.timestamp()) for item in planned}
-        reservations = db.scalars(select(Message).where(
+        reservation = db.scalar(select(Message.id).where(
             Message.channel_id == batch.channel_id, Message.status != "removed", Message.batch_id != exclude_batch,
-            or_(Message.scheduled_at.in_(times),
-                (Message.source_file == batch.source_file) & Message.external_id.in_(task_ids)),
-        )).all()
-        if any(row.source_file == batch.source_file and row.external_id in task_ids for row in reservations):
-            raise HTTPException(409, "Для задания уже есть подборка с другим содержимым или временем.")
-        # Older notes may have explicit IDs. Compare saved task content even after the ID changes.
-        def task_content(task):
-            content = {key: value for key, value in task.items() if key != "external_id"}
-            if not content.get("preamble"):
-                content.pop("preamble", None)
-            if content.get("question") == content["title"]:
-                content["question"] = heading_identity(content["question"])
-            content["title"] = heading_identity(content["title"])
-            return digest(content)
-
-        material = {task_content(task.model_dump()) for task in batch.tasks}
-        prior = db.execute(select(Batch.payload, Message.position).join(Message, Message.batch_id == Batch.id).where(
-            Message.channel_id == batch.channel_id, Message.source_file == batch.source_file,
-            Message.status != "removed", Message.batch_id != exclude_batch,
-        ))
-        if any(
-            task_content(payload["tasks"][position]) in material
-            for payload, position in prior
-        ):
-            raise HTTPException(409, "Это задание уже есть в сохранённой подборке.")
-        if any(row.scheduled_at in times for row in reservations):
+            Message.scheduled_at.in_(times),
+        ).limit(1))
+        if reservation:
             raise HTTPException(409, "Время занято сохранённой подборкой. Если вы удалили её в Telegram, откройте панель отложки и выполните сверку.")
         return planned
 

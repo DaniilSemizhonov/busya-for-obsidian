@@ -105,7 +105,7 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout, *, scheduled=N
     visible = visible_messages(recent)
     ids = {message.id for message in scheduled}
     published = [
-        queue_entry(message) for message in visible
+        published_quiz(message) for message in visible
         if isinstance(message.media, types.MessageMediaPoll) and message.media.poll.quiz
     ]
     oldest = min((int(message.date.timestamp()) for message in visible), default=checked_at)
@@ -121,6 +121,9 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout, *, scheduled=N
         )).all()
         tracked_ids = {row.telegram_id for row in rows}
         untracked = [message for message in visible_messages(scheduled) if message.id not in tracked_ids]
+        reserved_times = set(db.execute(select(Message.scheduled_at, Message.kind).where(
+            Message.channel_id == peer_id, Message.status != "removed",
+        )).tuples())
         for row in rows:
             if row.telegram_id in ids:
                 continue
@@ -132,6 +135,9 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout, *, scheduled=N
                 message for message in visible if message.from_scheduled
                 and (int(message.date.timestamp()) == row.scheduled_at if row.verified_at is None
                      else int(message.date.timestamp()) >= row.verified_at)
+                # Another run of the same note may already have published at its own reserved time.
+                and (int(message.date.timestamp()) == row.scheduled_at
+                     or (int(message.date.timestamp()), row.kind) not in reserved_times)
                 and matches_task(row, task, message, caption_above=caption_above)
             ]
             if len(candidates) == 1:
@@ -148,6 +154,20 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout, *, scheduled=N
                 set_message(db, row.id, "uncertain", delete_requested=False, replacement=None,
                             error="Сообщения нет в отложке. Telegram не подтвердил его удаление или публикацию.")
     return scheduled
+
+
+def published_quiz(message):
+    poll, results = message.media.poll, message.media.results
+    correct = {answer.option for answer in results.results or [] if answer.correct}
+    return {
+        **queue_entry(message),
+        "quiz": {
+            "options": [answer.text.text for answer in poll.answers],
+            "correct_index": next((i for i, answer in enumerate(poll.answers) if answer.option in correct), -1)
+            if len(correct) == 1 else -1,
+            "explanation": results.solution or "",
+        },
+    }
 
 
 async def delete_task(client, sessions, peers, timeout):

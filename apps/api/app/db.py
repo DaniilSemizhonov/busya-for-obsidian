@@ -66,8 +66,6 @@ class Batch(Base):
 class Message(Base):
     __tablename__ = "scheduled_messages"
     __table_args__ = (
-        Index("uq_active_task_message", "channel_id", "source_file", "external_id", "kind",
-              unique=True, sqlite_where=text("status <> 'removed'")),
         Index("uq_active_message_time", "channel_id", "scheduled_at",
               unique=True, sqlite_where=text("status <> 'removed'")),
     )

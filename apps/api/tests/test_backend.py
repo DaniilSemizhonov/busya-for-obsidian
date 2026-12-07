@@ -19,7 +19,7 @@ from app.api import create_app
 from app.db import Channel, Image, Message, database_sessions, utc_stamp
 from app.markdown import parse_note
 from app.media import PREVIEW_TTL, put_image, put_preview
-from app.planning import BatchInput, PlanError, digest, plan
+from app.planning import BatchInput, PlanError, plan
 from app.queue import delete_task, refresh_queue
 from app.worker import process_one, recompute, reconcile_one, recover
 from test_telegram import FakeTelegram, PEER, PEER_ID
@@ -164,25 +164,25 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         batch_id = first.json()["id"]
         repeat = self.client.post("/api/v1/batches", json=body, headers=self.headers)
         self.assertEqual(repeat.json()["id"], batch_id)
-        modified = self.client.post("/api/v1/batches", json={**body, "start": "23:49"}, headers=self.headers)
-        self.assertEqual(modified.status_code, 409, modified.text)
         for _ in range(2):
             response = self.client.post(f"/api/v1/batches/{batch_id}/schedule", headers=self.headers)
             self.assertEqual(response.json()["status"], "queued")
         return batch_id
 
-    async def test_legacy_task_is_protected_after_manual_id_is_removed(self):
+    async def test_same_note_can_be_scheduled_again_even_with_an_uncertain_old_record(self):
         body = payload()
         saved = self.client.post("/api/v1/batches", json=body, headers=self.headers)
         self.assertEqual(saved.status_code, 200, saved.text)
-        task = body["tasks"][0]
-        body["start"] = "23:48"
-        task["external_id"] = digest(task["title"])
-        task["title"] = "1. " + task["title"]
-        task["question"] = "1. " + task["question"]
-        repeat = self.client.post("/api/v1/batches", json=body, headers=self.headers)
-        self.assertEqual(repeat.status_code, 409, repeat.text)
-        self.assertIn("уже есть", repeat.json()["detail"])
+        with self.sessions.begin() as db:
+            db.scalar(select(Message)).status = "uncertain"
+        moved = {**body, "start": "23:48"}
+        repeat = self.client.post("/api/v1/batches?enqueue_now=true", json=moved, headers=self.headers)
+        self.assertEqual(repeat.status_code, 200, repeat.text)
+        self.assertNotEqual(repeat.json()["id"], saved.json()["id"])
+        duplicate = self.client.post("/api/v1/batches?enqueue_now=true", json=moved, headers=self.headers)
+        self.assertEqual(duplicate.json()["id"], repeat.json()["id"])
+        conflict = self.client.post("/api/v1/batches", json={**moved, "source_file": "Other.md"}, headers=self.headers)
+        self.assertEqual(conflict.status_code, 409, conflict.text)
 
     async def test_manual_telegram_removal_releases_same_note_and_time(self):
         first_batch = self.enqueue()
@@ -195,6 +195,23 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         replacement = self.client.post("/api/v1/batches", json=payload(), headers=self.headers)
         self.assertEqual(replacement.status_code, 200, replacement.text)
         self.assertNotEqual(replacement.json()["id"], first_batch)
+
+    async def test_repeat_publication_does_not_claim_a_different_reserved_slot(self):
+        batch_id = self.enqueue()
+        client = FakeTelegram()
+        await process_one(client, self.sessions, {PEER_ID: PEER})
+        later = {**payload(), "start": "23:59"}
+        repeat = self.client.post("/api/v1/batches", json=later, headers=self.headers)
+        self.assertEqual(repeat.status_code, 200, repeat.text)
+        published = client.message
+        published.id = 730
+        published.date += timedelta(minutes=3)
+        published.from_scheduled = True
+        client.message = None
+        client.published = [published]
+        await refresh_queue(client, self.sessions, PEER_ID, PEER, 1)
+        rows = self.client.get(f"/api/v1/batches/{batch_id}/messages", headers=self.headers).json()
+        self.assertEqual(rows[0]["status"], "removed")
 
     async def test_queue_delete_is_confirmed_and_keeps_published_items(self):
         batch_id = self.enqueue()
@@ -212,11 +229,17 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         await process_one(client, self.sessions, {PEER_ID: PEER})
         client.message.from_scheduled = True
         client.message.id = 730
+        media = client.message.media
+        media.results.solution = payload()["tasks"][0]["explanation"]
+        media.results.results = [types.PollAnswerVoters(option=media.poll.answers[1].option, correct=True)]
         client.published = [client.message]
         client.message = None
         await refresh_queue(client, self.sessions, PEER_ID, PEER, 1)
         queue = self.client.get(f"/api/v1/scheduled?channel_id={PEER_ID}", headers=self.headers).json()
         self.assertEqual([item["id"] for item in queue["published"]], [730])
+        self.assertEqual(queue["published"][0]["quiz"], {
+            "options": ["4", "8"], "correct_index": 1, "explanation": media.results.solution,
+        })
         messages = self.client.get(f"/api/v1/batches/{batch_id}/messages", headers=self.headers).json()
         self.assertEqual(messages[0]["status"], "published")
         denied = self.client.post(f"/api/v1/scheduled/{PEER_ID}/delete/{messages[0]['id']}", headers=self.headers)

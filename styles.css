@@ -386,3 +386,5 @@
 }
 .otp-option input[type="text"] { min-width: 0; width: 100%; }
 .otp-option button { padding-inline: var(--size-2-2); }
+.otp-queue-window { padding: var(--size-4-4); }
+.otp-poll-editor .otp-field { padding: var(--size-4-2); margin-block: var(--size-4-2); }
