@@ -73,13 +73,16 @@ def mark_removed(db, row):
     if row.delete_requested and row.replacement is not None:
         batch = db.get(Batch, row.batch_id)
         tasks = list(batch.payload["tasks"])
-        tasks[row.position] = {**tasks[row.position], **row.replacement}
+        replacement = row.replacement
+        original = {key: tasks[row.position][key] for key in replacement}
+        tasks[row.position] = {**tasks[row.position], **replacement}
         batch.payload = {**batch.payload, "tasks": tasks}
         batch.fingerprint = digest(["replaced", batch.id])
         batch.status = "processing"
         set_message(db, row.id, "pending", delete_requested=False, telegram_id=None,
-                    verified_at=None, random_id=new_random_id(), retry_at=None, error=None,
-                    content_hash=digest({"task": tasks[row.position], "theme": batch.payload["theme"]}))
+                     verified_at=None, random_id=new_random_id(), retry_at=None, error=None,
+                     replacement={"original": original},
+                     content_hash=digest({"task": tasks[row.position], "theme": batch.payload["theme"]}))
         return
     set_message(db, row.id, "removed", delete_requested=False, error=None)
     batch = db.get(Batch, row.batch_id)
@@ -135,6 +138,8 @@ async def refresh_queue(client, sessions, peer_id, peer, timeout, *, scheduled=N
                 set_message(db, row.id, "published", delete_requested=False, replacement=None, error=None)
             elif row.verified_at is None:
                 continue
+            elif row.delete_requested and row.replacement is not None:
+                continue
             elif not row.warning and row.scheduled_at > checked_at + DELETE_LEAD and (
                 len(recent) < HISTORY_LIMIT or oldest < row.verified_at
             ) and not any(matches_task(row, task, message, caption_above=caption_above) for message in untracked):
@@ -158,6 +163,7 @@ async def delete_task(client, sessions, peers, timeout):
                     if first.replacement is not None else None)
     peer = peers.get(first.channel_id)
     problem = None
+    missing_original = False
     if peer is None:
         problem = "Нет доступа к отложке этого канала."
     else:
@@ -168,6 +174,7 @@ async def delete_task(client, sessions, peers, timeout):
             row for row in rows
             if (row.telegram_id, row.scheduled_at, row.kind) in keys
         ]
+        missing_original = original is not None and not targets
         if original is not None and targets and not any(
             message.id == first.telegram_id and matches_task(first, original, message)
             for message in visible_messages(scheduled)
@@ -194,12 +201,21 @@ async def delete_task(client, sessions, peers, timeout):
                     with sessions.begin() as db:
                         for target in targets:
                             if target.telegram_id in acknowledged:
-                                mark_removed(db, db.get(Message, target.id))
-                await refresh_queue(client, sessions, first.channel_id, peer, timeout)
+                                current = db.get(Message, target.id)
+                                if current.delete_requested and current.telegram_id == target.telegram_id:
+                                    mark_removed(db, current)
+                if original is not None and first.telegram_id not in acknowledged:
+                    problem = "Telegram не подтвердил удаление старого опроса. Проверьте отложку перед повтором."
+                latest = await refresh_queue(client, sessions, first.channel_id, peer, timeout)
+                missing_original = original is not None and first.telegram_id not in {msg.id for msg in latest}
     with sessions.begin() as db:
         for candidate in rows:
             row = db.get(Message, candidate.id)
             if row.delete_requested:
-                row.delete_requested = False
-                row.replacement = None
-                row.error = problem or "Telegram пока не подтвердил удаление."
+                if missing_original:
+                    set_message(db, row.id, "uncertain", delete_requested=False, replacement=None, verified_at=None,
+                                error=problem or "Старый опрос отсутствует в отложке. Замена остановлена до сверки.")
+                else:
+                    row.delete_requested = False
+                    row.replacement = None
+                    row.error = problem or "Telegram пока не подтвердил удаление."

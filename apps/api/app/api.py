@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from secrets import compare_digest
 from typing import Annotated
 from uuid import UUID
@@ -9,15 +9,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
-from sqlalchemy import or_, select, text, update
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import case, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .cli import allowed_channels
 from .db import Account, Batch, Channel, Image, Message, database_sessions, utc_stamp
 from .markdown import heading_identity, parse_note
-from .media import MAX_IMAGE, put_image, render_png, render_task_png, renderer_languages, validate_image
-from .planning import BatchInput, Code, PollFields, PostInput, Digest, PlanError, PlannedMessage, StrictModel, Task, digest, plan, slot_time
+from .media import MAX_IMAGE, put_image, put_preview, render_png, render_task_png, renderer_languages, validate_image
+from .planning import BatchInput, Code, PollFields, PostInput, Digest, PlanError, PlannedMessage, ScheduleSlot, StrictModel, Task, digest, plan, slot_time
 from .queue import DELETE_LEAD, REPLACE_LEAD, message_content
 from .telegram import TelegramCheckError, new_random_id
 
@@ -70,6 +70,16 @@ class NoteInput(StrictModel):
 class RenderInput(Code):
     theme: str = "sand"
     title: str = Field(default="", max_length=120)
+
+
+class DraftTime(StrictModel):
+    date: date
+    start: time
+
+    @field_validator("start")
+    @classmethod
+    def local_minutes(cls, value):
+        return ScheduleSlot.local_minutes(value)
 
 
 class PreviewItem(PlannedMessage):
@@ -177,14 +187,14 @@ def create_app(sessions=None, token=None):
     def existing(db, fingerprint):
         return db.scalar(select(Batch).where(Batch.fingerprint == fingerprint))
 
-    async def prepare(db, batch):
+    async def prepare(db, batch, *, exclude_batch=""):
         channel = channel_for(db, batch.channel_id)
         planned = plan(batch)
         languages = await renderer_languages() if any(task.code and batch.task_uses_image(task) for task in batch.tasks) else set()
         for number, task in enumerate(batch.tasks, 1):
             if task.code and batch.task_uses_image(task) and task.code.language.lower() not in languages:
                 raise PlanError(f"Задание {number}, поле code.language. Язык не поддерживается.")
-            if task.image and not db.get(Image, task.image):
+            if task.image and db.scalar(select(Image.digest).where(Image.digest == task.image, Image.expires_at.is_(None))) is None:
                 raise PlanError(f"Задание {number}, поле image. Изображение не найдено.")
         if channel.history_at is not None and channel.history_at >= utc_stamp() - CHANNEL_FRESHNESS:
             if {item["scheduled_at"] for item in channel.history or []} & {
@@ -197,7 +207,7 @@ def create_app(sessions=None, token=None):
         }
         times = {int(item.scheduled_at.timestamp()) for item in planned}
         reservations = db.scalars(select(Message).where(
-            Message.channel_id == batch.channel_id, Message.status != "removed",
+            Message.channel_id == batch.channel_id, Message.status != "removed", Message.batch_id != exclude_batch,
             or_(Message.scheduled_at.in_(times),
                 (Message.source_file == batch.source_file) & Message.external_id.in_(task_ids)),
         )).all()
@@ -216,7 +226,7 @@ def create_app(sessions=None, token=None):
         material = {task_content(task.model_dump()) for task in batch.tasks}
         prior = db.execute(select(Batch.payload, Message.position).join(Message, Message.batch_id == Batch.id).where(
             Message.channel_id == batch.channel_id, Message.source_file == batch.source_file,
-            Message.status != "removed",
+            Message.status != "removed", Message.batch_id != exclude_batch,
         ))
         if any(
             task_content(payload["tasks"][position]) in material
@@ -282,6 +292,21 @@ def create_app(sessions=None, token=None):
                     Message.channel_id == channel_id, Message.kind == "text", Message.scheduled_at > utc_stamp(),
                     Message.status.not_in(("scheduled", "published", "removed")),
                 ).order_by(Message.scheduled_at))
+            ],
+            "batch_submissions": [
+                {"id": row.id, "scheduled_at": utc(row.scheduled_at), "status": row.status,
+                 "text": message_content(row, payload) if row.kind == "text" else
+                 payload["tasks"][row.position].get("question", payload["tasks"][row.position]["title"]),
+                 "error": row.error, "batch_id": row.batch_id, "kind": row.kind,
+                 "source_file": payload.get("source_file")}
+                for row, payload in db.execute(select(Message, Batch.payload).join(Batch).where(
+                    Message.channel_id == channel_id,
+                    or_(Message.scheduled_at > utc_stamp(), Message.status.in_(("draft", "blocked", "uncertain"))),
+                    Message.status.not_in(("scheduled", "published", "removed")),
+                ).order_by(
+                    case((Message.status.in_(("draft", "blocked", "uncertain")), 1), else_=0),
+                    Message.scheduled_at.desc(), Message.id,
+                ).limit(200))
             ],
             "published": [{**item, "scheduled_at": utc(item["scheduled_at"])} for item in channel.published or []],
             "refresh_requested": channel.refresh_requested,
@@ -396,7 +421,7 @@ def create_app(sessions=None, token=None):
     @private.get("/images/{key}")
     def image_file(key: Digest, db=Depends(database)):
         image = db.get(Image, key)
-        if not image:
+        if not image or (image.expires_at is not None and image.expires_at <= utc_stamp()):
             raise HTTPException(404, "Изображение не найдено.")
         return Response(image.data, media_type=image.mime, headers={"X-Content-Type-Options": "nosniff"})
 
@@ -422,7 +447,7 @@ def create_app(sessions=None, token=None):
             if item.kind in {"photo", "rich"}:
                 key = task.image
                 if preview_images and task.code:
-                    key = put_image(db, await render_task_png(task.code, batch.theme, item.position), "image/png")
+                    key = put_preview(db, await render_task_png(task.code, batch.theme, item.position))
                     db.commit()
                 if key:
                     image_url = PREFIX + "/images/" + key
@@ -438,13 +463,19 @@ def create_app(sessions=None, token=None):
         return await build_preview(batch, preview_images, db)
 
     @private.post("/batches", response_model=BatchResult)
-    async def save(batch: BatchInput, db=Depends(database)):
+    async def save(batch: BatchInput, enqueue_now: bool = False, db=Depends(database)):
         payload = batch.stored_payload()
         fingerprint = digest(payload)
         if saved := existing(db, fingerprint):
-            return result(saved)
-        planned = await prepare(db, batch)
-        saved = Batch(payload=payload, fingerprint=fingerprint, channel_id=batch.channel_id)
+            return enqueue(UUID(saved.id), db) if enqueue_now else result(saved)
+        try:
+            planned = await prepare(db, batch)
+        except HTTPException as exc:
+            if exc.status_code == 409 and (saved := existing(db, fingerprint)):
+                return enqueue(UUID(saved.id), db) if enqueue_now else result(saved)
+            raise
+        saved = Batch(payload=payload, fingerprint=fingerprint, channel_id=batch.channel_id,
+                      status="queued" if enqueue_now else "draft")
         db.add(saved)
         try:
             db.flush()
@@ -458,27 +489,82 @@ def create_app(sessions=None, token=None):
                     external_id=item.task_id, position=item.position, kind=item.kind,
                     scheduled_at=int(item.scheduled_at.timestamp()), random_id=new_random_id(),
                     idempotency_key=digest([saved.id, item.task_id, item.kind]),
-                    content_hash=digest(content), status="draft",
+                    content_hash=digest(content), status="pending" if enqueue_now else "draft",
                 ))
             db.commit()
         except IntegrityError:
             db.rollback()
             if saved := existing(db, fingerprint):
-                return result(saved)
+                return enqueue(UUID(saved.id), db) if enqueue_now else result(saved)
             raise HTTPException(409, "Подборка конфликтует с другой сохранённой подборкой.") from None
         return result(saved)
 
     @private.post("/batches/{batch_id}/schedule", response_model=BatchResult)
     def enqueue(batch_id: UUID, db=Depends(database)):
         batch = get_batch(db, batch_id)
+        if batch.status == "removed" and batch.fingerprint == f"cancelled-{batch.id}":
+            raise HTTPException(409, "Черновик отменён. Создайте новую подборку.")
         if batch.status == "draft":
             channel_for(db, batch.channel_id)
             plan(BatchInput.model_validate(batch.payload))
-            changed = db.execute(update(Batch).where(Batch.id == batch.id, Batch.status == "draft").values(status="queued"))
+            changed = db.execute(update(Batch).where(
+                Batch.id == batch.id, Batch.status == "draft", Batch.fingerprint == batch.fingerprint,
+            ).values(status="queued"))
             if changed.rowcount:
                 db.execute(update(Message).where(Message.batch_id == batch.id, Message.status == "draft").values(status="pending"))
             db.commit()
             db.refresh(batch)
+            if not changed.rowcount and batch.status in {"draft", "removed"}:
+                raise HTTPException(409, "Черновик изменён или отменён. Обновите его статус.")
+        return result(batch)
+
+    @private.post("/batches/{batch_id}/cancel", response_model=BatchResult)
+    def cancel_draft(batch_id: UUID, db=Depends(database)):
+        batch = get_batch(db, batch_id)
+        if batch.status == "removed" and batch.fingerprint == f"cancelled-{batch.id}":
+            return result(batch)
+        if batch.status != "draft":
+            raise HTTPException(409, "Отменить можно только черновик. Проверьте текущий статус подборки.")
+        changed = db.execute(update(Batch).where(Batch.id == batch.id, Batch.status == "draft")
+                             .values(status="removed", fingerprint=f"cancelled-{batch.id}"))
+        if not changed.rowcount:
+            db.rollback()
+            raise HTTPException(409, "Состояние подборки изменилось. Обновите статус и повторите действие.")
+        db.execute(update(Message).where(Message.batch_id == batch.id, Message.status == "draft")
+                   .values(status="removed"))
+        db.commit()
+        db.refresh(batch)
+        return result(batch)
+
+    @private.post("/batches/{batch_id}/reschedule", response_model=BatchResult)
+    async def reschedule_draft(batch_id: UUID, timing: DraftTime, db=Depends(database)):
+        batch = get_batch(db, batch_id)
+        if batch.status != "draft":
+            raise HTTPException(409, "Перенести можно только черновик.")
+        updated = BatchInput.model_validate({**batch.payload, **timing.model_dump()})
+        payload = updated.stored_payload()
+        planned = await prepare(db, updated, exclude_batch=batch.id)
+        times = {(item.position, item.kind): int(item.scheduled_at.timestamp()) for item in planned}
+        try:
+            changed = db.execute(update(Batch).where(
+                Batch.id == batch.id, Batch.status == "draft", Batch.fingerprint == batch.fingerprint,
+            ).values(payload=payload, fingerprint=digest(payload)))
+            if not changed.rowcount:
+                db.rollback()
+                raise HTTPException(409, "Черновик уже изменился. Обновите его статус.")
+            rows = db.scalars(select(Message).where(Message.batch_id == batch.id, Message.status == "draft")).all()
+            # Release the old slots together so overlapping shifts do not hit the unique index.
+            for row in rows:
+                row.status = "removed"
+            db.flush()
+            for row in rows:
+                row.scheduled_at = times[row.position, row.kind]
+                row.status = "draft"
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "Новое время занято. Выберите другое время.") from None
+        db.refresh(batch)
         return result(batch)
 
     @private.get("/batches/{batch_id}", response_model=BatchResult)

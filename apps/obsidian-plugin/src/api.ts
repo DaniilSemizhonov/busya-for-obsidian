@@ -49,7 +49,11 @@ export class PublisherApi {
   }
   create(batch: BatchInput) { return this.json<Batch>("/batches", batch); }
   schedule(id: string) { return this.json<Batch>(`/batches/${encodeURIComponent(id)}/schedule`, {}); }
-  batch(id: string) { return this.json<Batch>(`/batches/${encodeURIComponent(id)}`); }
+  cancelDraft(id: string) { return this.json<Batch>(`/batches/${encodeURIComponent(id)}/cancel`, {}); }
+  rescheduleDraft(id: string, timing: { date: string; start: string }) {
+    return this.json<Batch>(`/batches/${encodeURIComponent(id)}/reschedule`, timing);
+  }
+  batch(id: string) { return this.json<Batch | { id: string; status: string; payload: PostInput }>(`/batches/${encodeURIComponent(id)}`); }
   messages(id: string) { return this.json<BatchMessage[]>(`/batches/${encodeURIComponent(id)}/messages`); }
   reconcile(id: string) { return this.json<Batch>(`/batches/${encodeURIComponent(id)}/reconcile`, {}); }
   queue(id: number) { return this.json<Queue>(`/scheduled?channel_id=${id}`); }

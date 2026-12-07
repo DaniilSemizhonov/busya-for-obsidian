@@ -43,7 +43,8 @@ export interface ScheduledEntry extends QueueEntry {
 export interface Queue {
   checked_at: string; messages: ScheduledEntry[];
   published?: QueueEntry[]; refresh_requested?: boolean; replacing?: boolean;
-  post_submissions?: { id: string; text: string; scheduled_at: string; status: string; error: string | null }[];
+  post_submissions?: { id: string; batch_id?: string; kind?: string; source_file?: string; text: string; scheduled_at: string; status: string; error: string | null }[];
+  batch_submissions?: { id: string; batch_id: string; kind: string; source_file?: string; text: string; scheduled_at: string; status: string; error: string | null }[];
 }
 
 export function backendUrl(value: string): string {

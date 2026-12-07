@@ -12,12 +12,13 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from PIL import Image as PillowImage
 from sqlalchemy import select
-from telethon import functions, types
+from telethon import errors, functions, types
 from telethon.extensions import BinaryReader
 
 from app.api import create_app
 from app.db import Channel, Image, Message, database_sessions, utc_stamp
 from app.markdown import parse_note
+from app.media import PREVIEW_TTL, put_image, put_preview
 from app.planning import BatchInput, PlanError, digest, plan
 from app.queue import delete_task, refresh_queue
 from app.worker import process_one, recompute, reconcile_one, recover
@@ -300,6 +301,113 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.message.date, before)
         self.assertEqual(client.message.media.poll.question.text, body["question"])
         self.assertEqual(self.client.get(route, headers=self.headers).json()[0]["status"], "scheduled")
+
+    async def test_poll_replacement_waits_for_telegram_delete_confirmation(self):
+        batch_id = self.enqueue()
+        client = FakeTelegram()
+        await process_one(client, self.sessions, {PEER_ID: PEER})
+        message, = self.client.get(f"/api/v1/batches/{batch_id}/messages", headers=self.headers).json()
+        body = {
+            "expected_telegram_id": 42, "question": "Обновлённый вопрос?",
+            "options": ["8", "4"], "correct_index": 0, "explanation": "Восемь бит.",
+        }
+        route = f"/api/v1/scheduled/{PEER_ID}/replace/{message['id']}"
+        self.assertEqual(self.client.post(route, json=body, headers=self.headers).status_code, 202)
+        client.delete_confirmation = False
+        await delete_task(client, self.sessions, {PEER_ID: PEER}, 1)
+        with self.sessions() as db:
+            row = db.get(Message, message["id"])
+            self.assertEqual(row.status, "uncertain")
+            self.assertEqual(row.telegram_id, 42)
+            self.assertIsNone(row.replacement)
+            self.assertIsNotNone(row.error)
+        self.assertEqual(client.send_count, 1)
+
+    async def test_cancel_draft_releases_time_and_cannot_cancel_queued_batch(self):
+        body = payload()
+        created = self.client.post("/api/v1/batches", json=body, headers=self.headers)
+        self.assertEqual(created.status_code, 200, created.text)
+        batch_id = created.json()["id"]
+        cancelled = self.client.post(f"/api/v1/batches/{batch_id}/cancel", headers=self.headers)
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertEqual(cancelled.json()["status"], "removed")
+        self.assertEqual(self.client.post(f"/api/v1/batches/{batch_id}/schedule", headers=self.headers).status_code, 409)
+        message, = self.client.get(f"/api/v1/batches/{batch_id}/messages", headers=self.headers).json()
+        self.assertEqual(message["status"], "removed")
+        recreated = self.client.post("/api/v1/batches", json=body, headers=self.headers)
+        self.assertEqual(recreated.status_code, 200, recreated.text)
+        self.assertNotEqual(recreated.json()["id"], batch_id)
+        self.client.post(f"/api/v1/batches/{recreated.json()['id']}/schedule", headers=self.headers)
+        conflict = self.client.post(f"/api/v1/batches/{recreated.json()['id']}/cancel", headers=self.headers)
+        self.assertEqual(conflict.status_code, 409)
+
+    async def test_reschedule_draft_and_submit_atomically(self):
+        body = payload()
+        created = self.client.post("/api/v1/batches", json=body, headers=self.headers)
+        batch_id = created.json()["id"]
+        route = f"/api/v1/batches/{batch_id}/reschedule"
+        moved = self.client.post(route, json={"date": body["date"], "start": "23:50"}, headers=self.headers)
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["status"], "draft")
+        self.assertEqual(moved.json()["payload"]["start"], "23:50:00")
+        for _ in range(2):
+            sent = self.client.post("/api/v1/batches?enqueue_now=true", json=moved.json()["payload"], headers=self.headers)
+            self.assertEqual(sent.status_code, 200, sent.text)
+            self.assertEqual((sent.json()["id"], sent.json()["status"]), (batch_id, "queued"))
+        message, = self.client.get(f"/api/v1/batches/{batch_id}/messages", headers=self.headers).json()
+        self.assertEqual((message["status"], message["scheduled_at"][11:16]), ("pending", "20:50"))
+        self.assertEqual(self.client.post(route, json={"date": body["date"], "start": "23:51"},
+                                          headers=self.headers).status_code, 409)
+
+        fresh = {**body, "source_file": "Другая заметка.md"}
+        for _ in range(2):
+            response = self.client.post("/api/v1/batches?enqueue_now=true", json=fresh, headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["status"], "queued")
+        with self.sessions() as db:
+            rows = db.scalars(select(Message).where(Message.source_file == fresh["source_file"])).all()
+            self.assertEqual([row.status for row in rows], ["pending"])
+
+    async def test_preview_expires_without_removing_publication_attachment(self):
+        now = utc_stamp()
+        with patch("app.media.utc_stamp", return_value=now), self.sessions.begin() as db:
+            attachment = put_image(db, b"attachment", "image/jpeg")
+            preview = put_preview(db, b"preview")
+        self.assertEqual(self.client.get(f"/api/v1/images/{preview}", headers=self.headers).status_code, 200)
+        later = now + PREVIEW_TTL
+        with patch("app.api.utc_stamp", return_value=later):
+            self.assertEqual(self.client.get(f"/api/v1/images/{preview}", headers=self.headers).status_code, 404)
+            self.assertEqual(self.client.get(f"/api/v1/images/{attachment}", headers=self.headers).status_code, 200)
+        with patch("app.media.utc_stamp", return_value=later), self.sessions.begin() as db:
+            put_preview(db, b"another preview")
+            self.assertIsNone(db.get(Image, preview))
+
+    async def test_rejected_replacement_restores_original_poll(self):
+        class RejectReplacement(FakeTelegram):
+            async def __call__(self, request):
+                if (isinstance(request, functions.messages.SendMediaRequest)
+                        and request.media.poll.question.text == "Обновлённый вопрос?"):
+                    raise errors.PollAnswersInvalidError(request)
+                return await super().__call__(request)
+
+        batch_id = self.enqueue()
+        client = RejectReplacement()
+        peers = {PEER_ID: PEER}
+        await process_one(client, self.sessions, peers)
+        route = f"/api/v1/batches/{batch_id}/messages"
+        message, = self.client.get(route, headers=self.headers).json()
+        revision = {"expected_telegram_id": 42, "question": "Обновлённый вопрос?",
+                    "options": ["8", "4"], "correct_index": 0, "explanation": "Восемь бит."}
+        replacement = self.client.post(f"/api/v1/scheduled/{PEER_ID}/replace/{message['id']}",
+                                       json=revision, headers=self.headers)
+        self.assertEqual(replacement.status_code, 202, replacement.text)
+        await delete_task(client, self.sessions, peers, 1)
+        await process_one(client, self.sessions, peers)
+        await process_one(client, self.sessions, peers)
+        self.assertEqual(client.message.media.poll.question.text, payload()["tasks"][0]["question"])
+        restored, = self.client.get(route, headers=self.headers).json()
+        self.assertEqual(restored["status"], "scheduled")
+        self.assertIn("Исходная викторина восстановлена", restored["last_error"])
 
     async def test_text_post_is_scheduled_once_and_can_be_deleted(self):
         client = FakeTelegram()

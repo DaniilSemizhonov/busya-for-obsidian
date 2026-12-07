@@ -111,6 +111,7 @@ class FakeTelegram:
         self.send_count = 0
         self.timeout = timeout
         self.published = []
+        self.delete_confirmation = True
 
     async def iter_messages(self, peer, limit):
         for message in self.published[:limit]:
@@ -144,7 +145,11 @@ class FakeTelegram:
             if self.message is None or request.id != [self.message.id]:
                 raise AssertionError("Попытка удалить другое сообщение")
             self.message = None
-            return None
+            if not self.delete_confirmation:
+                return None
+            return SimpleNamespace(updates=[types.UpdateDeleteScheduledMessages(
+                peer=types.PeerChannel(channel_id=PEER.channel_id), messages=request.id, sent_messages=False,
+            )])
         raise AssertionError(type(request))
 
 

@@ -203,10 +203,16 @@ var PublisherApi = class {
     return this.json(`/batches/preview?preview_images=${images}`, batch);
   }
   create(batch) {
-    return this.json("/batches", batch);
+    return this.json("/batches?enqueue_now=true", batch);
   }
   schedule(id) {
     return this.json(`/batches/${encodeURIComponent(id)}/schedule`, {});
+  }
+  cancelDraft(id) {
+    return this.json(`/batches/${encodeURIComponent(id)}/cancel`, {});
+  }
+  rescheduleDraft(id, timing) {
+    return this.json(`/batches/${encodeURIComponent(id)}/reschedule`, timing);
   }
   batch(id) {
     return this.json(`/batches/${encodeURIComponent(id)}`);
@@ -261,6 +267,7 @@ function recognizeNote(markdown) {
   const regions = [];
   const quizzes = [];
   let section = "", yaml = lines[0] === "---", current;
+  let excludedLevel = 0;
   let fence;
   const errors = [];
   let body = [], explanation = false;
@@ -324,13 +331,21 @@ function recognizeNote(markdown) {
       };
       continue;
     }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    const heading = /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
     if (heading) {
       finish();
-      if (heading[1].length === 1 || /викторин/i.test(heading[2])) section = /^(перед отложкой|тз|правки|текст поста)/i.test(heading[2]) || /викторин/i.test(heading[2]) ? heading[2].toLowerCase().trim() : section;
+      const level = heading[1].length;
+      if (excludedLevel && level > excludedLevel) continue;
+      excludedLevel = 0;
+      const title = heading[2].trim().toLowerCase();
+      if (/^(?:тз|техническое задание|перед отложкой|чек[- ]?лист|галочки)(?=$|[\s:—–-])/u.test(title)) {
+        excludedLevel = level;
+      } else if (/^(?:правки|текст поста)(?=$|[\s:—–-])/u.test(title) || /викторин/i.test(title)) {
+        section = title;
+      }
       continue;
     }
-    if (/^\s*>/.test(line)) continue;
+    if (excludedLevel || /^\s*>/.test(line)) continue;
     const start = /^(?:\*\*(\d+)\\?[.)]\*\*|(?:\*\*)?(\d+)\\?[.)](?:\*\*)?)\s+(.+)$/.exec(line);
     if (start && (!current || current.options.length > 0 || explanation) && /викторин|правки|текст поста/.test(section)) {
       finish();
@@ -531,16 +546,16 @@ function labeled(parent, text) {
   label.createSpan({ text });
   return label;
 }
-function confirm(app, message, deleting = false) {
+function confirm(app, message, deleting = false, labels) {
   return new Promise((resolve) => {
     class Confirmation extends import_obsidian3.Modal {
       confirmed = false;
       onOpen() {
-        this.setTitle(deleting ? "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u0438\u0437 \u043E\u0442\u043B\u043E\u0436\u043A\u0438?" : "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u0435 \u043F\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438");
+        this.setTitle(labels?.title ?? (deleting ? "Удалить из отложки?" : "Подтверждение постановки"));
         this.contentEl.createEl("p", { text: message });
         const controls = this.contentEl.createDiv("otp-controls");
         action(controls, "\u041E\u0442\u043C\u0435\u043D\u0430", () => this.close());
-        action(controls, deleting ? "\u0423\u0434\u0430\u043B\u0438\u0442\u044C" : "\u041F\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0432 \u043E\u0442\u043B\u043E\u0436\u043A\u0443", () => {
+        action(controls, labels?.accept ?? (deleting ? "Удалить" : "Поставить в отложку"), () => {
           this.confirmed = true;
           this.close();
         }, true);
@@ -611,9 +626,11 @@ class PublicationModal extends import_obsidian3.Modal {
     this.body = body;
     const footer = this.contentEl.createDiv("otp-publication-footer");
     this.summary = footer.createDiv({cls: "otp-muted", attr: {"aria-live": "polite"}});
+    this.summary.setText("Проверяю подключение…");
     this.sendButton = action(footer, "Поставить в отложку", () => this.ready?.(), true);
     this.sendButton.disabled = true;
     body.createEl("p", { text: this.file.path, cls: "otp-muted" });
+    body.createEl("p", { text: `Сервер предпросмотра: ${this.api.base}. Для разбора и предпросмотра плагин может передать ему текст заметки и вложения.`, cls: "otp-muted" });
     const loading = body.createEl("p", { text: "\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u044E \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u0438 \u0437\u0430\u043C\u0435\u0442\u043A\u0443\u2026" });
     try {
       const channels = await this.api.channels();
@@ -878,6 +895,7 @@ class PublicationModal extends import_obsidian3.Modal {
     const zoneHint = start.parentElement.createSpan({cls: "otp-muted"});
     this.preview.empty();
     this.preview.createEl("h3", {text: "Предпросмотр"});
+    if (!this.defaults.images) this.preview.createEl("p", {text: "Предпросмотр изображений выключен в настройках Busya: PNG не создаются, код показан текстом.", cls: "otp-muted"});
     const result = this.preview.createDiv();
     let revision = 0;
     const generation = this.generation;
@@ -935,9 +953,11 @@ class PublicationModal extends import_obsidian3.Modal {
         const preview = await this.api.preview(batch, this.defaults.images);
         if (!current()) return;
         loading.remove();
+        await this.showPreview(result, target, batch, preview, markdown, current);
+        if (!current()) return;
         this.ready = () => this.submit(batch, markdown, current);
         this.sendButton.disabled = false;
-        await this.showPreview(result, target, batch, preview, markdown, current);
+        this.summary.setText(`${channelName(target)} · сообщений ${preview.messages.length} · ${formatTime(preview.first_at, batch.timezone)} — ${formatTime(preview.last_at, batch.timezone)}`);
       } catch (error) {
         if (current()) {
           failure(result, error);
@@ -1070,15 +1090,15 @@ class PublicationModal extends import_obsidian3.Modal {
       }
       saved = await api.create(batch);
       await this.plugin.remember(saved, api.base);
-      const scheduled = await api.schedule(saved.id);
+      const scheduled = saved.status === "draft" ? await api.schedule(saved.id) : saved;
       if (!current()) return;
       this.finished = true;
-      this.summary.setText("Отправлено");
       this.body.inert = false;
       this.preview.empty();
       this.body.empty();
-      this.body.createEl("h3", {text: "Подборка отправлена на постановку"});
+      this.body.createEl("h3", {text: "Статус постановки"});
       const status = this.body.createEl("p", {text: states[scheduled.status] ?? scheduled.status, attr: {"aria-live": "polite"}});
+      this.summary.empty();
       void this.trackReceipt(api, saved.id, status, generation);
       action(this.body, "Открыть отложку", () => {
         this.close();
@@ -1152,8 +1172,8 @@ var StatusDialog = class extends import_obsidian3.Modal {
       panel.createEl("p", { text: `${states[batch.status] ?? batch.status} \xB7 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E ${messages.filter((item) => ["scheduled", "published"].includes(item.status)).length} \u0438\u0437 ${messages.length}` });
       for (const message of messages) {
         const card = panel.createDiv("otp-card");
-        const task = batch.payload.tasks.find((item) => item.external_id === message.task_id);
-        card.createEl("strong", { text: task?.title ?? message.task_id });
+        const task = batch.payload.tasks?.find((item) => item.external_id === message.task_id);
+        card.createEl("strong", { text: task?.title ?? batch.payload.text ?? message.task_id });
         card.createDiv({ text: `${formatTime(message.scheduled_at, batch.payload.timezone)} \xB7 ${kindName(message.kind)} \xB7 ${states[message.status] ?? message.status}` });
         if (message.telegram_scheduled_id !== null) card.createDiv({ text: `ID \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F \u0432 Telegram ${message.telegram_scheduled_id}`, cls: "otp-muted" });
         if (message.warning) card.createDiv({ text: message.warning, cls: "otp-muted" });
@@ -1162,7 +1182,8 @@ var StatusDialog = class extends import_obsidian3.Modal {
       const controls = panel.createDiv("otp-controls");
       if (batch.status === "draft") {
         const button = action(controls, "\u041F\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u0439 \u0447\u0435\u0440\u043D\u043E\u0432\u0438\u043A", async () => {
-          if (!await confirm(this.app, `\u041A\u0430\u043D\u0430\u043B ${batch.payload.channel_id}. \u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439: ${messages.length}.`)) return;
+          const first = messages[0];
+          if (!await confirm(this.app, `\u041A\u0430\u043D\u0430\u043B ${batch.payload.channel_id}. \u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439: ${messages.length}.` + (first ? ` \u041F\u0435\u0440\u0432\u0430\u044F \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u044F: ${formatTime(first.scheduled_at, batch.payload.timezone)}.` : ""))) return;
           if (!current()) return;
           button.disabled = true;
           try {
@@ -1174,6 +1195,49 @@ var StatusDialog = class extends import_obsidian3.Modal {
             button.disabled = false;
           }
         }, true);
+        action(controls, "Перенести черновик", () => {
+          const app = this.app;
+          const api = this.api;
+          class DraftTimeModal extends import_obsidian3.Modal {
+            onOpen() {
+              this.setTitle("Перенести черновик");
+              const body = this.contentEl;
+              body.createEl("p", { text: `Часовой пояс: ${batch.payload.timezone}` });
+              const date = labeled(body, "Дата").createEl("input", { type: "date", value: batch.payload.date });
+              const start = labeled(body, "Время").createEl("input", { type: "time", value: batch.payload.start.slice(0, 5) });
+              const errors = body.createDiv();
+              const save = action(body, "Сохранить время", async () => {
+                errors.empty();
+                if (!date.value || !start.value) {
+                  failure(errors, new Error("Выберите дату и время."));
+                  return;
+                }
+                save.disabled = true;
+                try {
+                  await api.rescheduleDraft(id, { date: date.value, start: start.value });
+                  this.close();
+                  if (current()) refresh();
+                } catch (error) {
+                  failure(errors, error);
+                } finally {
+                  save.disabled = false;
+                }
+              }, true);
+            }
+          }
+          new DraftTimeModal(app).open();
+        });
+        action(controls, "Отменить черновик", async () => {
+          if (!await confirm(this.app, "Черновик будет отменён, и его время освободится. Его можно создать заново.", true,
+            { title: "Отменить черновик?", accept: "Отменить черновик" })) return;
+          if (!current()) return;
+          try {
+            await this.api.cancelDraft(id);
+            if (current()) refresh();
+          } catch (error) {
+            if (current()) failure(panel, error);
+          }
+        });
       } else if (["scheduled", "partial", "blocked"].includes(batch.status)) {
         const button = action(controls, "\u0421\u0432\u0435\u0440\u0438\u0442\u044C \u0441 Telegram", async () => {
           button.disabled = true;
@@ -1189,7 +1253,7 @@ var StatusDialog = class extends import_obsidian3.Modal {
             button.disabled = false;
           }
         });
-      } else {
+      } else if (["queued", "processing"].includes(batch.status)) {
         this.timer = window.setTimeout(refresh, 3e3);
       }
     } catch (error) {
@@ -1202,10 +1266,12 @@ var StatusDialog = class extends import_obsidian3.Modal {
 class QueueModal extends import_obsidian3.Modal {
   constructor(plugin, channel) {
     super(plugin.app);
+    this.plugin = plugin;
     this.connect = () => plugin.api();
     this.defaults = plugin.data.settings;
     this.channel = channel;
     this.generation = 0;
+    this.pollCount = 0;
   }
   onOpen() {
     this.active = true;
@@ -1239,7 +1305,7 @@ class QueueModal extends import_obsidian3.Modal {
       if (preferred) select.value = String(preferred.id);
       const tabs = controls.createEl("select", { attr: { "aria-label": "\u0420\u0430\u0437\u0434\u0435\u043B" } });
       tabs.createEl("option", { value: "scheduled", text: "\u0412 \u043E\u0442\u043B\u043E\u0436\u043A\u0435" });
-      tabs.createEl("option", { value: "published", text: "\u041E\u043F\u0443\u0431\u043B\u0438\u043A\u043E\u0432\u0430\u043D\u044B" });
+      tabs.createEl("option", { value: "published", text: "\u041D\u0435\u0434\u0430\u0432\u043D\u0438\u0435 \u0432\u0438\u043A\u0442\u043E\u0440\u0438\u043D\u044B" });
       const compose = this.contentEl.createDiv("otp-controls");
       this.contentEl.insertBefore(compose, panel);
       const newPost = action(compose, "\u041D\u043E\u0432\u044B\u0439 \u043F\u043E\u0441\u0442", () => {
@@ -1252,6 +1318,7 @@ class QueueModal extends import_obsidian3.Modal {
         });
       }, true);
       newPost.disabled = true;
+      action(compose, "Мои подборки", () => this.plugin.status());
       const refresh = async (sync = false, background = false) => {
         window.clearTimeout(this.timer);
         const generation2 = ++this.generation;
@@ -1272,11 +1339,16 @@ class QueueModal extends import_obsidian3.Modal {
           else newPost.removeAttribute("title");
           const time = (value) => formatTime(value, this.defaults.timezone);
           panel.createEl("p", { cls: "otp-muted", text: `\u0421\u043D\u0438\u043C\u043E\u043A Telegram \u043E\u0442 ${time(queue.checked_at)} \xB7 ${this.defaults.timezone}` });
-          const waiting = queue.refresh_requested || queue.replacing || queue.messages.some((item) => item.delete_requested) || queue.post_submissions?.some((item) => item.status !== "blocked" && item.status !== "uncertain");
+          const submissions = queue.batch_submissions ?? queue.post_submissions;
+          const waiting = queue.refresh_requested || queue.replacing || queue.messages.some((item) => item.delete_requested) || submissions?.some((item) => !["draft", "blocked", "uncertain"].includes(item.status));
           if (waiting) {
-            panel.createEl("p", { text: "\u0416\u0434\u0443 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F \u043E\u0442 Telegram\u2026" });
-            this.timer = window.setTimeout(() => void refresh(false, true), 2500);
-          }
+            this.pollCount = background ? this.pollCount + 1 : 0;
+            const paused = this.pollCount >= 40;
+            panel.createEl("p", { text: paused
+              ? "Telegram долго не подтверждает. Нажмите «Сверить с Telegram» или откройте отложку позже."
+              : "\u0416\u0434\u0443 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u0438\u044F \u043E\u0442 Telegram\u2026" });
+            if (!paused) this.timer = window.setTimeout(() => void refresh(false, true), 2500);
+          } else this.pollCount = 0;
           if (tabs.value === "published") {
             this.showPublished(panel, queue, time);
           } else {
@@ -1363,13 +1435,16 @@ class QueueModal extends import_obsidian3.Modal {
       group.push(item);
       groups.set(key, group);
     }
-    const submissions = queue.post_submissions ?? [];
+    const submissions = queue.batch_submissions ?? queue.post_submissions ?? [];
     if (!groups.size && !submissions.length) panel.createEl("p", { text: "\u041E\u0442\u043B\u043E\u0436\u0435\u043D\u043D\u044B\u0445 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 \u043D\u0435\u0442." });
     for (const post of submissions) {
       const card = panel.createDiv("otp-card");
       card.createDiv({ text: post.text, cls: "otp-post-text" });
-      card.createDiv({ text: `${time(post.scheduled_at)} \xB7 ${states[post.status] ?? post.status}`, cls: "otp-muted" });
+      card.createDiv({ text: `${time(post.scheduled_at)} · ${kindName(post.kind ?? "text")} · ${states[post.status] ?? post.status}`, cls: "otp-muted" });
       if (post.error) failure(card, new Error(post.error));
+      if (post.batch_id) action(card.createDiv("otp-controls"), "Статус подборки", () => {
+        new StatusDialog(this.app, this.api, [{ id: post.batch_id, path: post.source_file ?? "Текстовый пост" }]).open();
+      });
     }
     for (const items of groups.values()) {
       const task = items.find((item) => item.kind === "poll") ?? items[0];
@@ -1522,11 +1597,14 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
   async onload() {
     const saved = this.store.publisher;
     this.data = { settings: { ...DEFAULTS, ...saved?.settings }, batches: saved?.batches ?? [] };
+    if (!Array.isArray(this.data.settings.tokenServers)) {
+      try { this.data.settings.tokenServers = this.trustedServers(); } catch { this.data.settings.tokenServers = []; }
+    }
     this.lastNote = this.app.workspace.getActiveFile();
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
       if (file?.extension === "md") this.lastNote = file;
     }));
-    const publishLabel = "Опубликовать в канал";
+    const publishLabel = "Запланировать публикацию…";
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
       if (source !== "more-options" || !(file instanceof import_obsidian4.TFile) || file.extension !== "md") return;
       menu.addItem(item => item.setTitle(publishLabel).setIcon("send").onClick(() => this.plan(false, undefined, file)));
@@ -1539,8 +1617,20 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
     this.addCommand({ id: "batch-status", name: "Telegram: \u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0441\u0442\u0430\u0442\u0443\u0441 \u043F\u0443\u0431\u043B\u0438\u043A\u0430\u0446\u0438\u0439", callback: () => this.status() });
     this.addCommand({ id: "channel-queue", name: "Telegram: \u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043E\u0442\u043B\u043E\u0436\u043A\u0443 \u043A\u0430\u043D\u0430\u043B\u0430", callback: () => this.queue() });
   }
+  trustedServers() {
+    const { url, mobileUrl } = this.data.settings;
+    const list = [backendUrl(url)];
+    if (mobileUrl.trim()) list.push(backendUrl(mobileUrl));
+    return list;
+  }
   api() {
-    return new PublisherApi(connectionUrl(this.data.settings.url, this.data.settings.mobileUrl, import_obsidian4.Platform.isMobile), this.app.secretStorage.getSecret(SECRET_ID) ?? "");
+    const base = connectionUrl(this.data.settings.url, this.data.settings.mobileUrl, import_obsidian4.Platform.isMobile);
+    const settings = this.data.settings;
+    if (!Array.isArray(settings.tokenServers)) settings.tokenServers = this.trustedServers();
+    if (!settings.tokenServers.includes(base)) {
+      throw new Error("Адрес сервера изменился после сохранения токена. Проверьте адрес и сохраните токен API заново в настройках Busya.");
+    }
+    return new PublisherApi(base, this.app.secretStorage.getSecret(SECRET_ID) ?? "");
   }
   persist() {
     this.saveQueue = this.saveQueue.catch(() => void 0).then(() => this.saveSection("publisher", this.data));
@@ -1643,6 +1733,8 @@ var PublisherSettings = class extends import_obsidian4.PluginSettingTab {
         return;
       }
       this.app.secretStorage.setSecret(SECRET_ID, token);
+      settings.tokenServers = this.publisher.trustedServers();
+      persist();
       tokenInput.value = "";
       tokenStatus();
       try { await this.publisher.updateSharedSecrets(); } catch (error) { new Notice(errorText(error)); }

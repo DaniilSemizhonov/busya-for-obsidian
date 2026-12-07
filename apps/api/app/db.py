@@ -48,6 +48,7 @@ class Image(Base):
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
     mime: Mapped[str]
     data: Mapped[bytes] = mapped_column(LargeBinary)
+    expires_at: Mapped[int | None]
 
 
 class Batch(Base):

@@ -4,14 +4,16 @@ import os
 
 import httpx
 from PIL import Image as PillowImage, ImageOps, UnidentifiedImageError
+from sqlalchemy import delete
 from sqlalchemy.dialects.sqlite import insert
 
-from .db import Image
+from .db import Image, utc_stamp
 from .planning import PlanError
 
 
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_PIXELS = 12_000_000
+PREVIEW_TTL = 60 * 60
 
 
 def validate_image(data):
@@ -41,6 +43,16 @@ def put_image(db, data, mime):
     digest = hashlib.sha256(data).hexdigest()
     db.execute(insert(Image).values(digest=digest, data=data, mime=mime).on_conflict_do_nothing())
     return digest
+
+
+def put_preview(db, data):
+    now = utc_stamp()
+    db.execute(delete(Image).where(Image.expires_at <= now).execution_options(synchronize_session=False))
+    key = hashlib.sha256(data).hexdigest()
+    db.execute(insert(Image).values(digest=key, data=data, mime="image/png", expires_at=now + PREVIEW_TTL)
+               .on_conflict_do_update(index_elements=[Image.digest], set_={"expires_at": now + PREVIEW_TTL},
+                                      where=Image.expires_at.is_not(None)))
+    return key
 
 
 def renderer_url(path):

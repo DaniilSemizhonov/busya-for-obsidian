@@ -30,16 +30,16 @@ function labeled(parent: HTMLElement, text: string) {
   return label;
 }
 
-function confirm(app: App, message: string, deleting = false): Promise<boolean> {
+function confirm(app: App, message: string, deleting = false, labels?: { title: string; accept: string }): Promise<boolean> {
   return new Promise(resolve => {
     class Confirmation extends Modal {
       confirmed = false;
       onOpen() {
-        this.setTitle(deleting ? "Удалить из отложки?" : "Подтверждение постановки");
+        this.setTitle(labels?.title ?? (deleting ? "Удалить из отложки?" : "Подтверждение постановки"));
         this.contentEl.createEl("p", { text: message });
         const controls = this.contentEl.createDiv("otp-controls");
         action(controls, "Отмена", () => this.close());
-        action(controls, deleting ? "Удалить" : "Поставить в отложку", () => {
+        action(controls, labels?.accept ?? (deleting ? "Удалить" : "Поставить в отложку"), () => {
           this.confirmed = true;
           this.close();
         }, true);
@@ -431,10 +431,13 @@ export class StatusDialog extends Modal {
       if (!current()) return;
       panel.empty();
       panel.createEl("p", { text: `${states[batch.status] ?? batch.status} · подтверждено ${messages.filter(item => ["scheduled", "published"].includes(item.status)).length} из ${messages.length}` });
+      const api = this.api;
       for (const message of messages) {
         const card = panel.createDiv("otp-card");
-        const task = batch.payload.tasks.find(item => item.external_id === message.task_id);
-        card.createEl("strong", { text: task?.title ?? message.task_id });
+        const title = "tasks" in batch.payload
+          ? batch.payload.tasks.find(item => item.external_id === message.task_id)?.title
+          : batch.payload.text;
+        card.createEl("strong", { text: title ?? message.task_id });
         card.createDiv({ text: `${formatTime(message.scheduled_at, batch.payload.timezone)} · ${kindName(message.kind)} · ${states[message.status] ?? message.status}` });
         if (message.telegram_scheduled_id !== null) card.createDiv({ text: `ID сообщения в Telegram ${message.telegram_scheduled_id}`, cls: "otp-muted" });
         if (message.warning) card.createDiv({ text: message.warning, cls: "otp-muted" });
@@ -450,6 +453,44 @@ export class StatusDialog extends Modal {
           catch (error) { if (current()) failure(panel, error); }
           finally { button.disabled = false; }
         }, true);
+        action(controls, "Перенести черновик", () => {
+          class DraftTimeModal extends Modal {
+            onOpen() {
+              this.setTitle("Перенести черновик");
+              const date = labeled(this.contentEl, "Дата").createEl("input", { type: "date", value: batch.payload.date });
+              const start = labeled(this.contentEl, "Время").createEl("input", { type: "time", value: batch.payload.start.slice(0, 5) });
+              const errors = this.contentEl.createDiv();
+              const save = action(this.contentEl.createDiv("otp-controls"), "Сохранить время", async () => {
+                errors.empty();
+                if (!date.value || !start.value) {
+                  failure(errors, new Error("Выберите дату и время."));
+                  return;
+                }
+                save.disabled = true;
+                try {
+                  await api.rescheduleDraft(id, { date: date.value, start: start.value });
+                  this.close();
+                  if (current()) refresh();
+                } catch (error) {
+                  failure(errors, error);
+                } finally {
+                  save.disabled = false;
+                }
+              }, true);
+            }
+          }
+          new DraftTimeModal(this.app).open();
+        });
+        action(controls, "Отменить черновик", async () => {
+          if (!await confirm(this.app, "Черновик будет отменён, и его время освободится.", true,
+            { title: "Отменить черновик?", accept: "Отменить черновик" }) || !current()) return;
+          try {
+            await this.api.cancelDraft(id);
+            if (current()) refresh();
+          } catch (error) {
+            if (current()) failure(panel, error);
+          }
+        });
       } else if (["scheduled", "partial", "blocked"].includes(batch.status)) {
         const button = action(controls, "Сверить с Telegram", async () => {
           button.disabled = true;
@@ -559,8 +600,9 @@ export class QueueView extends ItemView {
           else newPost.removeAttribute("title");
           const time = (value: string) => formatTime(value, this.defaults.timezone);
           panel.createEl("p", { cls: "otp-muted", text: `Снимок Telegram от ${time(queue.checked_at)} · ${this.defaults.timezone}` });
+          const submissions = queue.batch_submissions ?? queue.post_submissions;
           const waiting = queue.refresh_requested || queue.replacing || queue.messages.some(item => item.delete_requested)
-            || queue.post_submissions?.some(item => item.status !== "blocked" && item.status !== "uncertain");
+             || submissions?.some(item => !["draft", "blocked", "uncertain"].includes(item.status));
           if (waiting) {
             panel.createEl("p", { text: "Жду подтверждения от Telegram…" });
             this.timer = window.setTimeout(() => void refresh(false, true), 2500);
@@ -655,13 +697,17 @@ export class QueueView extends ItemView {
       group.push(item);
       groups.set(key, group);
     }
-    const submissions = queue.post_submissions ?? [];
+    const submissions = queue.batch_submissions ?? queue.post_submissions ?? [];
     if (!groups.size && !submissions.length) panel.createEl("p", { text: "Отложенных сообщений нет." });
     for (const post of submissions) {
       const card = panel.createDiv("otp-card");
       card.createDiv({ text: post.text, cls: "otp-post-text" });
-      card.createDiv({ text: `${time(post.scheduled_at)} · ${states[post.status] ?? post.status}`, cls: "otp-muted" });
+      card.createDiv({ text: `${time(post.scheduled_at)} · ${kindName(post.kind ?? "text")} · ${states[post.status] ?? post.status}`, cls: "otp-muted" });
       if (post.error) failure(card, new Error(post.error));
+      const batchId = post.batch_id;
+      if (batchId) action(card.createDiv("otp-controls"), "Статус подборки", () => {
+        new StatusDialog(this.app, this.api, [{ id: batchId, path: post.source_file ?? "Текстовый пост", server: this.api.base }]).open();
+      });
     }
     for (const items of groups.values()) {
       const task = items.find(item => item.kind === "poll") ?? items[0];
@@ -682,7 +728,7 @@ export class QueueView extends ItemView {
           edit.disabled = true;
           try {
             const batch = await this.api.batch(batchId);
-            const quiz = batch.payload.tasks[position];
+            const quiz = "tasks" in batch.payload ? batch.payload.tasks[position] : undefined;
             if (current() && quiz && "question" in quiz) this.editPoll(channel, managedId, task, quiz, time, refresh);
           } catch (error) {
             if (current()) failure(card, error);

@@ -9,6 +9,7 @@ export function recognizeNote(markdown: string) {
   const regions: Region[] = [];
   const quizzes: DraftQuiz[] = [];
   let section = "", yaml = lines[0] === "---", current: DraftQuiz | undefined;
+  let excludedLevel = 0;
   let fence: { marker: string; language: string; lines: string[]; quiz?: DraftQuiz; start: number } | undefined;
   const errors: { task: number; field: string; message: string }[] = [];
   let body: { text: string; line: number }[] = [], explanation = false;
@@ -58,14 +59,21 @@ export function recognizeNote(markdown: string) {
         quiz: current && !current.options.length && !explanation ? current : undefined, start: i };
       continue;
     }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    const heading = /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
     if (heading) {
       finish();
-      if (heading[1].length === 1 || /викторин/i.test(heading[2])) section = /^(перед отложкой|тз|правки|текст поста)/i.test(heading[2]) || /викторин/i.test(heading[2])
-        ? heading[2].toLowerCase().trim() : section;
+      const level = heading[1].length;
+      if (excludedLevel && level > excludedLevel) continue;
+      excludedLevel = 0;
+      const title = heading[2].trim().toLowerCase();
+      if (/^(?:тз|техническое задание|перед отложкой|чек[- ]?лист|галочки)(?=$|[\s:—–-])/u.test(title)) {
+        excludedLevel = level;
+      } else if (/^(?:правки|текст поста)(?=$|[\s:—–-])/u.test(title) || /викторин/i.test(title)) {
+        section = title;
+      }
       continue;
     }
-    if (/^\s*>/.test(line)) continue;
+    if (excludedLevel || /^\s*>/.test(line)) continue;
     const start = /^(?:\*\*(\d+)\\?[.)]\*\*|(?:\*\*)?(\d+)\\?[.)](?:\*\*)?)\s+(.+)$/.exec(line);
     if (start && (!current || current.options.length > 0 || explanation) && /викторин|правки|текст поста/.test(section)) {
       finish(); current = { title: "", question: "", options: [], correct_index: -1, explanation: "", preamble: "", code: null };

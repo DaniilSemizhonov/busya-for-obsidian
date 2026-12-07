@@ -11,12 +11,12 @@ from .cli import RPC_MESSAGES, SEND_REJECTIONS, account, allowed_channels
 from .db import Account, Batch, Channel, Image, Message, database_sessions, set_message, utc_stamp
 from .media import render_task_png, validate_image
 from .moderation import ModerationRules, moderate
-from .planning import PlanError, photo_caption
+from .planning import PlanError, digest, photo_caption
 from .queue import delete_task, matches_task, message_content, queue_entry, refresh_queue, visible_messages
 from .rich import input_rich_message
 from .session import SessionInUse, connected_client, session_path
 from .telegram import (
-    MIN_LEAD, TelegramCheckError, publishable_channels, quiz_request, response_scheduled_id,
+    MIN_LEAD, TelegramCheckError, new_random_id, publishable_channels, quiz_request, response_scheduled_id,
     scheduled_history, check_quiz_content,
 )
 
@@ -61,7 +61,7 @@ def outstanding_flood_wait(sessions):
 
 def status(sessions, message_id, value, **changes):
     with sessions.begin() as db:
-        if value in {"scheduled", "blocked", "uncertain"}:
+        if value == "scheduled":
             changes.setdefault("replacement", None)
         set_message(db, message_id, value, **changes)
     log_event("message_state", message_id=message_id, status=value)
@@ -164,7 +164,9 @@ async def confirm(client, sessions, row, task, peer, *, caption_above=False):
         status(sessions, row.id, "uncertain", error="Не удалось сверить сообщение с отложкой Telegram.")
         raise
     else:
-        status(sessions, row.id, "scheduled", verified_at=utc_stamp(), warning=warning, error=None)
+        restored = (row.replacement or {}).get("restore_reason")
+        error = f"Замена не выполнена. Исходная викторина восстановлена. Причина: {restored}" if restored else None
+        status(sessions, row.id, "scheduled", verified_at=utc_stamp(), warning=warning, error=error)
 
 
 def assert_lead(row):
@@ -255,10 +257,25 @@ async def send_message(client, sessions, row, payload, peer):
     except errors.RPCError as exc:
         name = type(exc).__name__
         if name in SEND_REJECTIONS:
+            original = (row.replacement or {}).get("original")
+            if original and row.kind == "poll" and when(row) >= datetime.now(timezone.utc) + MIN_LEAD:
+                with sessions.begin() as db:
+                    batch = db.get(Batch, row.batch_id)
+                    tasks = list(batch.payload["tasks"])
+                    tasks[row.position] = {**tasks[row.position], **original}
+                    batch.payload = {**batch.payload, "tasks": tasks}
+                    set_message(db, row.id, "pending", random_id=new_random_id(), retry_at=None,
+                                content_hash=digest({"task": tasks[row.position], "theme": batch.payload["theme"]}),
+                                replacement={"restore_reason": RPC_MESSAGES[name]},
+                                error="Telegram отклонил замену. Восстанавливаю исходную викторину.")
+                return
             status(sessions, row.id, "blocked", error=RPC_MESSAGES[name])
             return
         if row.kind == "rich" and isinstance(exc, errors.BadRequestError):
             status(sessions, row.id, "blocked", error=f"Telegram отклонил Rich Message ({exc.message}).")
+            return
+        if (row.replacement or {}).get("original") and row.kind == "poll":
+            status(sessions, row.id, "uncertain", error="Telegram не подтвердил замену. Выполните сверку; исходная викторина сохранена.")
             return
         status(sessions, row.id, "uncertain", error=RPC_MESSAGES.get(name, "Telegram вернул неизвестный результат."))
         return

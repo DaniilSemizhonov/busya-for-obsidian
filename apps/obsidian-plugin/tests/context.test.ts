@@ -93,3 +93,13 @@ test("numbered commands stay inside the question with or without a question head
     }
   }
 });
+
+test("quizzes inside the brief or pre-publication sections are not published", () => {
+  const source = [
+    "# Викторина", "1. Сколько будет 2 + 2?", "а) 4 ✅", "б) 5", "Пояснение. Два плюс два.",
+    "## ТЗ", "1. Пример для автора?", "а) Да ✅", "б) Нет", "Пояснение. Пример.",
+    "# Перед отложкой", "## Викторина-проверка", "1. Чек-лист?", "а) Да ✅", "б) Нет", "Пояснение. Чек.",
+  ].join("\n");
+  const { quizzes } = recognizeNote(source);
+  assert.deepEqual(quizzes.map(q => q.question), ["Сколько будет 2 + 2?"]);
+});
