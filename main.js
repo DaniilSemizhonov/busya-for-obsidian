@@ -693,6 +693,7 @@ class PublicationModal extends import_obsidian3.Modal {
   }
   async load(generation) {
     const settings = this.captureSettings?.();
+    this.modalEl.removeClass("otp-publication-progress-mode");
     this.releaseImages();
     this.contentEl.empty();
     const columns = this.contentEl.createDiv("otp-publication-columns");
@@ -965,7 +966,7 @@ class PublicationModal extends import_obsidian3.Modal {
         loading.remove();
         await this.showPreview(result, target, batch, preview, markdown, current);
         if (!current()) return;
-        this.ready = () => this.submit(batch, markdown, current);
+        this.ready = () => this.submit(batch, markdown, preview.messages.length, current);
         this.sendButton.disabled = false;
         this.summary.setText(`${channelName(target)} · сообщений ${preview.messages.length} · ${formatTime(preview.first_at, batch.timezone)} — ${formatTime(preview.last_at, batch.timezone)}`);
       } catch (error) {
@@ -1057,38 +1058,91 @@ class PublicationModal extends import_obsidian3.Modal {
       }
     }
   }
-  async trackReceipt(api, id, status, generation) {
+  async trackPublication(api, id, batch, total, receipt, generation) {
     const current = () => this.active && this.finished && generation === this.generation;
     try {
-      const batch = await api.batch(id);
+      const messages = await api.messages(id);
       if (!current()) return;
-      status.setText(states[batch.status] ?? batch.status);
-      if (["scheduled", "partial", "blocked", "uncertain", "retryable_error"].includes(batch.status)) {
-        const messages = await api.messages(id);
-        if (!current()) return;
-        for (const message of messages.filter(item => item.warning)) {
-          this.body.createDiv({text: `ID ${message.telegram_scheduled_id} · ${message.warning}`, cls: "otp-muted"});
-        }
-        for (const message of messages.filter(item => item.last_error)) {
-          failure(this.body, new Error(message.last_error));
-        }
-      } else if (["queued", "pending", "processing", "ready", "rendering", "scheduling", "verifying"].includes(batch.status)) {
-        this.timer = setTimeout(() => void this.trackReceipt(api, id, status, generation), 3000);
+      const confirmed = messages.filter(item => ["scheduled", "published"].includes(item.status)).length;
+      const complete = total > 0 && confirmed === total && messages.length === total && !messages.some(item => item.warning);
+      const working = messages.some(item => ["pending", "ready", "rendering", "scheduling", "verifying", "retryable_error"].includes(item.status));
+      const checking = messages.some(item => item.status === "verifying") || confirmed === total;
+      const waiting = messages.some(item => item.status === "retryable_error");
+      const title = complete ? "Telegram подтвердил подборку"
+        : !working ? "Проверьте статус подборки"
+        : checking ? "Проверяем сообщения в Telegram…"
+        : waiting ? "Ждём повторной попытки…" : "Ставим сообщения в отложку…";
+      receipt.update({
+        step: checking || !working ? 3 : 2, complete, problem: !working && !complete, confirmed, title,
+      });
+      receipt.details.empty();
+      for (const message of messages) {
+        const task = batch.tasks.find(item => item.external_id === message.task_id);
+        const row = receipt.details.createDiv("otp-progress-message");
+        row.createSpan({ text: `${kindName(message.kind)} · ${task?.title ?? message.task_id}` });
+        row.createSpan({ text: states[message.status] ?? message.status, cls: "otp-muted" });
+        if (message.warning || message.last_error) row.createEl("p", {
+          text: [message.warning, message.last_error].filter(Boolean).join(" · "), cls: "otp-error",
+        });
       }
+      if (working) this.timer = setTimeout(() => void this.trackPublication(api, id, batch, total, receipt, generation), 2000);
     } catch (error) {
-      if (current()) failure(this.body, error);
+      if (!current()) return;
+      receipt.update({ title: "Не удалось обновить статус", problem: true });
+      receipt.details.empty();
+      failure(receipt.details, error);
+      const retry = action(receipt.details, "Повторить проверку", () => {
+        retry.disabled = true;
+        void this.trackPublication(api, id, batch, total, receipt, generation);
+      });
     }
   }
-  async submit(batch, markdown, current) {
+  publicationReceipt(total) {
+    const panel = this.body.createDiv("otp-publication-progress");
+    const heading = panel.createDiv("otp-progress-heading");
+    const icon = heading.createSpan({ cls: "otp-progress-icon", attr: { "aria-hidden": "true" } });
+    const title = heading.createEl("h3", { attr: { role: "status" } });
+    const steps = panel.createEl("ol", { cls: "otp-progress-steps" });
+    const items = ["Проверка заметки", "Передача серверу", "Постановка сообщений", "Проверка в Telegram"]
+      .map(text => steps.createEl("li", { text }));
+    const bar = panel.createEl("progress", { attr: { max: String(total || 1), value: "0", "aria-label": "Подтверждение сообщений" } });
+    const details = panel.createDiv("otp-progress-messages");
+    const update = ({ step, complete = false, problem = false, confirmed, title: text }) => {
+      if (title.textContent !== text) title.setText(text);
+      heading.toggleClass("is-confirmed", complete);
+      heading.toggleClass("has-failure", problem);
+      const symbol = complete ? "check-circle-2" : problem ? "circle-alert" : "loader-circle";
+      if (icon.dataset.icon !== symbol) {
+        setIcon(icon, symbol);
+        icon.dataset.icon = symbol;
+      }
+      if (step !== undefined) items.forEach((item, index) => {
+        item.toggleClass("is-done", complete || index < step);
+        item.toggleClass("is-active", !complete && index === step);
+      });
+      if (confirmed !== undefined) {
+        bar.value = confirmed;
+        const count = `Подтверждено ${confirmed} из ${total} сообщений`;
+        if (this.summary.textContent !== count) this.summary.setText(count);
+      }
+    };
+    return { details, update };
+  }
+  async submit(batch, markdown, total, current) {
     if (this.sending || !current()) return;
     const api = this.api;
     const generation = this.generation;
     this.sending = true;
     this.sendButton.disabled = true;
-    this.body.inert = true;
-    this.preview.inert = true;
-    this.summary.setText("Отправляю подборку…");
+    this.modalEl.addClass("otp-publication-progress-mode");
+    this.body.empty();
+    this.preview.empty();
+    this.releaseImages();
+    const receipt = this.publicationReceipt(total);
+    receipt.update({ step: 0, confirmed: 0, title: "Проверяем заметку…" });
+    const controls = this.body.createDiv("otp-controls");
     let saved;
+    let requestStarted = false;
     try {
       const file = this.file;
       const disk = await this.app.vault.read(file);
@@ -1098,39 +1152,39 @@ class PublicationModal extends import_obsidian3.Modal {
         this.reloadPending = true;
         return;
       }
+      receipt.update({ step: 1, title: "Передаём подборку серверу…" });
+      requestStarted = true;
       saved = await api.create(batch);
-      await this.plugin.remember(saved, api.base);
-      const scheduled = saved.status === "draft" ? await api.schedule(saved.id) : saved;
+      const entry = { id: saved.id, path: batch.source_file, server: api.base };
+      await this.plugin.remember(saved, api.base).catch(error => {
+        if (current()) failure(controls, error);
+      });
+      if (saved.status === "draft") await api.schedule(saved.id);
       if (!current()) return;
       this.finished = true;
-      this.body.inert = false;
-      this.preview.empty();
-      this.body.empty();
-      this.body.createEl("h3", {text: "Статус постановки"});
-      const status = this.body.createEl("p", {text: states[scheduled.status] ?? scheduled.status, attr: {"aria-live": "polite"}});
-      this.summary.empty();
-      void this.trackReceipt(api, saved.id, status, generation);
-      action(this.body, "Открыть отложку", () => {
+      receipt.update({ step: 2, title: "Ставим сообщения в отложку…" });
+      action(controls, "Открыть отложку", () => {
         this.close();
         this.plugin.queue(batch.channel_id);
       });
-      action(this.body, "Статус подборки", () => new StatusDialog(this.app, api, [{id: saved.id, path: file.path, server: api.base}]).open());
+      action(controls, "Статус подборки", () => new StatusDialog(this.app, api, [entry]).open());
       this.sendButton.remove();
-      this.releaseImages();
+      void this.trackPublication(api, saved.id, batch, total, receipt, generation);
     } catch (error) {
       if (!current()) return;
-      failure(this.body, error);
+      failure(receipt.details, error);
       if (saved) {
         this.finished = true;
-        this.summary.empty();
-        this.summary.createSpan({text: "Подборка создана. Проверьте её статус."});
-        action(this.summary, "Проверить статус", () => new StatusDialog(this.app, api, [{id: saved.id, path: batch.source_file, server: api.base}]).open());
-      } else this.summary.setText(errorText(error));
+        receipt.update({ step: 2, title: "Подборка сохранена. Проверьте постановку", problem: true });
+        action(controls, "Статус подборки", () => new StatusDialog(this.app, api, [{id: saved.id, path: batch.source_file, server: api.base}]).open());
+        this.sendButton.remove();
+      } else {
+        receipt.update({ step: requestStarted ? 1 : 0, title: requestStarted ? "Сервер не подтвердил приём" : "Не удалось проверить заметку", problem: true });
+        this.sendButton.setText("Повторить отправку");
+      }
     } finally {
       this.sending = false;
       if (this.active && generation === this.generation) {
-        this.body.inert = false;
-        this.preview.inert = false;
         this.sendButton.disabled = this.finished || !this.ready;
         if (this.reloadPending && !this.finished) this.reloadSource();
         this.reloadPending = false;

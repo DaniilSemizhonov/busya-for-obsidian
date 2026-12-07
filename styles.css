@@ -376,6 +376,35 @@
   background: var(--background-primary);
 }
 .otp-publication-footer button { margin-top: var(--size-4-1); }
+.otp-publication-modal.otp-publication-progress-mode {
+  width: min(38rem, 92vw);
+  height: auto;
+  max-height: min(38rem, 84vh);
+}
+.otp-publication-progress-mode .otp-publication-columns { grid-template-columns: minmax(0, 1fr); }
+.otp-publication-progress-mode .otp-publication-preview { display: none; }
+.otp-publication-progress { display: grid; gap: var(--size-4-3); }
+.otp-publication-progress progress { width: 100%; accent-color: var(--interactive-accent); }
+.otp-publication-progress:has(.otp-progress-heading.is-confirmed) progress { accent-color: var(--color-green); }
+.otp-progress-heading { display: flex; align-items: center; gap: var(--size-4-3); }
+.otp-progress-heading h3 { margin: 0; }
+.otp-progress-icon { display: flex; color: var(--text-accent); }
+.otp-progress-icon svg { width: 1.75rem; height: 1.75rem; }
+.otp-progress-heading.is-confirmed .otp-progress-icon { color: var(--color-green); }
+.otp-progress-heading.has-failure .otp-progress-icon { color: var(--text-error); }
+@media (prefers-reduced-motion: no-preference) {
+  .otp-progress-heading:not(.is-confirmed):not(.has-failure) .otp-progress-icon svg {
+    animation: otp-progress-spin 1s linear infinite;
+  }
+  @keyframes otp-progress-spin { to { transform: rotate(360deg); } }
+}
+.otp-progress-steps { display: grid; gap: var(--size-4-2); margin: 0; padding-inline-start: 1.5rem; }
+.otp-progress-steps li { color: var(--text-faint); }
+.otp-progress-steps .is-done { color: var(--color-green); }
+.otp-progress-steps .is-active { color: var(--text-normal); font-weight: var(--font-semibold); }
+.otp-progress-messages { display: grid; gap: var(--size-4-2); }
+.otp-progress-message { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--size-4-2); padding: var(--size-4-2) 0; border-bottom: 1px solid var(--background-modifier-border); }
+.otp-progress-message p { flex-basis: 100%; margin: 0; }
 .otp-publisher [aria-invalid="true"] { outline: 2px solid var(--text-error); }
 .otp-option {
   display: grid;
