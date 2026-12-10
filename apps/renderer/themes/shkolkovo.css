@@ -1,21 +1,48 @@
 main {
-  --brand-band: calc(var(--canvas-width) * 0.12);
   position: relative;
-  display: grid;
-  align-content: center;
-  min-height: var(--canvas-width);
-  padding-block: max(var(--canvas-padding), var(--brand-band));
 }
 
 main::before {
   content: "";
   position: absolute;
   inset: 0;
-  /* Keep the 120 px bands of the original artwork proportional and stretch only the center. */
-  border-image: var(--theme-background-image, none) 120 0 fill / var(--brand-band) 0 stretch;
+  /* Stretch the center of the artwork without its logo or footer. */
+  border-image: var(--theme-background-image, none) 120 0 fill / 0 stretch;
 }
 
 article {
   position: relative;
-  min-width: 0;
+}
+
+header {
+  position: relative;
+  padding: 22px 112px 10px;
+  text-align: center;
+  font: 500 21px/1.3 system-ui, sans-serif;
+}
+
+.window-dots {
+  position: absolute;
+  left: 28px;
+  top: 24px;
+  display: flex;
+  gap: 12px;
+}
+
+.window-dots span {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #d3bfc1;
+}
+
+pre {
+  padding: 16px 28px 26px;
+}
+
+@media (max-width: 650px) {
+  header { padding: 16px 70px 8px; font-size: 17px; }
+  .window-dots { left: 16px; top: 20px; gap: 7px; }
+  .window-dots span { width: 12px; height: 12px; }
+  pre { padding-inline: 16px; }
 }

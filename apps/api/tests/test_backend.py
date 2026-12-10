@@ -708,8 +708,11 @@ elif x >= 20:
                 self.assertEqual(image.headers["content-type"], "image/png")
                 self.assertTrue(image.content.startswith(b"\x89PNG"))
                 if theme.startswith("shkolkovo-"):
-                    with PillowImage.open(io.BytesIO(image.content)) as png:
-                        self.assertEqual(png.size, (1000, 1000))
+                    direct = self.client.post("/api/v1/render", json={
+                        **body["tasks"][0]["code"], "theme": theme, "title": "Задание 1",
+                    }, headers=self.headers)
+                    self.assertEqual(direct.status_code, 200, direct.text if direct.status_code != 200 else "")
+                    self.assertEqual(image.content, direct.content)
 
     async def test_quiz_condition_is_scheduled_and_verified_with_poll(self):
         body = payload()

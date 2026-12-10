@@ -89,6 +89,6 @@ async def render_task_png(code, theme, position):
     layout = {}
     if theme == "minus-error":
         layout["title"] = f"task-{position + 1}"
-    elif theme in {"sand", "coral"}:
+    elif theme in {"sand", "coral", "shkolkovo-gradient", "shkolkovo-stripes"}:
         layout["title"] = f"Задание {position + 1}"
     return await render_png(code, theme, **layout)

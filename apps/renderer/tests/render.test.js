@@ -30,7 +30,7 @@ test('Рендерит кириллицу и HTML как текст, возвр�
   await assert.rejects(render(browser, { ...input, language: 'несуществующий' }, cache), RenderError)
 })
 
-test('Фоны Школково сохраняют квадрат для короткого кода и расширяются для длинного', async t => {
+test('Высота картинок Школково зависит от длины кода', async t => {
   const cache = await mkdtemp(join(tmpdir(), 'quiz-render-'))
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
   t.after(async () => {
@@ -42,13 +42,13 @@ test('Фоны Школково сохраняют квадрат для кор�
   const gradient = await render(browser, { ...input, theme: 'shkolkovo-gradient' }, cache)
   const stripes = await render(browser, { ...input, theme: 'shkolkovo-stripes' }, cache)
   for (const result of [gradient, stripes]) {
-    assert.equal(result.width, 1000)
-    assert.equal(result.height, 1000)
+    assert.equal(result.width, 960)
+    assert.ok(result.height < 400)
   }
   assert.notEqual(gradient.sha256, stripes.sha256)
 
   const code = Array(36).fill(input.code).join('\n')
   const tall = await render(browser, { ...input, code, theme: 'shkolkovo-stripes' }, cache)
-  assert.equal(tall.width, 1000)
-  assert.ok(tall.height > 1000)
+  assert.equal(tall.width, stripes.width)
+  assert.ok(tall.height > stripes.height)
 })

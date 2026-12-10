@@ -100,7 +100,7 @@ function pageMarkup(options, theme) {
   const highlighted = hljs.getLanguage(language)
     ? hljs.highlight(code, { language, ignoreIllegals: true }).value
     : escape(code)
-  const header = ['sand', 'coral', 'minus-error'].includes(options.theme)
+  const header = ['sand', 'coral', 'minus-error', 'shkolkovo-gradient', 'shkolkovo-stripes'].includes(options.theme)
     ? `<header><div class="window-dots"><span></span><span></span><span></span></div>${escape(title || language)}</header>`
     : `<header>● ● ● &nbsp; ${escape(title || language)}</header>`
   return `<!doctype html>
@@ -113,11 +113,9 @@ ${theme.css}
 * { box-sizing: border-box; }
 body { margin: 0; }
 main {
-  --canvas-width: ${width}px;
-  --canvas-padding: ${padding}px;
   ${backgroundImage}
-  width: var(--canvas-width);
-  padding: var(--canvas-padding);
+  width: ${width}px;
+  padding: ${padding}px;
   background: ${background ?? theme.background};
 }
 article { background: ${theme.panel}; color: ${theme.foreground}; border-radius: ${radius}px; overflow: hidden; }
