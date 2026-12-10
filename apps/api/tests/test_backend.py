@@ -697,13 +697,19 @@ elif x >= 20:
     async def test_preview_uses_live_renderer_and_serves_png(self):
         body = payload()
         body["tasks"][0]["code"] = {"source": 'print("Привет")', "language": "python"}
-        response = self.client.post("/api/v1/batches/preview?preview_images=true", json=body, headers=self.headers)
-        self.assertEqual(response.status_code, 200, response.text)
-        messages = response.json()["messages"]
-        self.assertEqual([item["kind"] for item in messages], ["photo", "poll"])
-        image = self.client.get(messages[0]["image_url"], headers=self.headers)
-        self.assertEqual(image.headers["content-type"], "image/png")
-        self.assertTrue(image.content.startswith(b"\x89PNG"))
+        for theme in ("sand", "shkolkovo-gradient", "shkolkovo-stripes"):
+            with self.subTest(theme=theme):
+                response = self.client.post("/api/v1/batches/preview?preview_images=true",
+                                            json={**body, "theme": theme}, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                messages = response.json()["messages"]
+                self.assertEqual([item["kind"] for item in messages], ["photo", "poll"])
+                image = self.client.get(messages[0]["image_url"], headers=self.headers)
+                self.assertEqual(image.headers["content-type"], "image/png")
+                self.assertTrue(image.content.startswith(b"\x89PNG"))
+                if theme.startswith("shkolkovo-"):
+                    with PillowImage.open(io.BytesIO(image.content)) as png:
+                        self.assertEqual(png.size, (1000, 1000))
 
     async def test_quiz_condition_is_scheduled_and_verified_with_poll(self):
         body = payload()

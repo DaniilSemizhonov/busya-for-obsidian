@@ -1,5 +1,6 @@
 export const themeNames = {
   sand: "Песочная", dark: "Тёмная", light: "Светлая", coral: "Коралловая", "minus-error": "Розово-фиолетовая",
+  "shkolkovo-gradient": "Школково — градиент", "shkolkovo-stripes": "Школково — полосы",
 };
 export type Theme = keyof typeof themeNames;
 export interface Code { source: string; language: string }

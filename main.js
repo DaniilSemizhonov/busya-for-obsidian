@@ -34,7 +34,9 @@ var themeNames = {
   dark: "\u0422\u0451\u043C\u043D\u0430\u044F",
   light: "\u0421\u0432\u0435\u0442\u043B\u0430\u044F",
   coral: "\u041A\u043E\u0440\u0430\u043B\u043B\u043E\u0432\u0430\u044F",
-  "minus-error": "\u0420\u043E\u0437\u043E\u0432\u043E-\u0444\u0438\u043E\u043B\u0435\u0442\u043E\u0432\u0430\u044F"
+  "minus-error": "\u0420\u043E\u0437\u043E\u0432\u043E-\u0444\u0438\u043E\u043B\u0435\u0442\u043E\u0432\u0430\u044F",
+  "shkolkovo-gradient": "Школково — градиент",
+  "shkolkovo-stripes": "Школково — полосы"
 };
 function backendUrl(value) {
   let url;

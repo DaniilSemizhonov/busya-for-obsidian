@@ -1,0 +1,10 @@
+{
+  "background": "#631729",
+  "background_image": "shkolkovo-gradient.jpg",
+  "panel": "#fff7ef",
+  "foreground": "#342127",
+  "muted": "#72505a",
+  "highlight": "github",
+  "layout": {"width": 1000, "padding": 96, "font_size": 24, "radius": 26},
+  "stylesheet": "shkolkovo.css"
+}

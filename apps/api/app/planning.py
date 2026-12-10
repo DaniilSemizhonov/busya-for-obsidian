@@ -12,7 +12,7 @@ from telethon.extensions import markdown as telegram_markdown
 from .telegram import MIN_LEAD, Quiz
 
 
-Theme = Literal["sand", "dark", "light", "coral", "minus-error"]
+Theme = Literal["sand", "dark", "light", "coral", "minus-error", "shkolkovo-gradient", "shkolkovo-stripes"]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Text = Annotated[str, Field(min_length=1, max_length=100)]
 

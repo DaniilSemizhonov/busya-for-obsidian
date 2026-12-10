@@ -1,0 +1,21 @@
+main {
+  --brand-band: calc(var(--canvas-width) * 0.12);
+  position: relative;
+  display: grid;
+  align-content: center;
+  min-height: var(--canvas-width);
+  padding-block: max(var(--canvas-padding), var(--brand-band));
+}
+
+main::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  /* Keep the 120 px bands of the original artwork proportional and stretch only the center. */
+  border-image: var(--theme-background-image, none) 120 0 fill / var(--brand-band) 0 stretch;
+}
+
+article {
+  position: relative;
+  min-width: 0;
+}
