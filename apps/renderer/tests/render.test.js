@@ -39,8 +39,9 @@ test('Высота картинок Школково зависит от дли�
   })
 
   const input = { code: 'print("Привет")', language: 'python' }
-  const gradient = await render(browser, { ...input, theme: 'shkolkovo-gradient' }, cache)
-  const stripes = await render(browser, { ...input, theme: 'shkolkovo-stripes' }, cache)
+  const example = { ...input, code: 'for i in range(2, 8, 2):\n    print(i)', title: 'Задание 1' }
+  const gradient = await render(browser, { ...example, theme: 'shkolkovo-gradient' }, cache)
+  const stripes = await render(browser, { ...example, theme: 'shkolkovo-stripes' }, cache)
   for (const result of [gradient, stripes]) {
     assert.equal(result.width, 960)
     assert.ok(result.height < 400)
@@ -51,4 +52,22 @@ test('Высота картинок Школково зависит от дли�
   const tall = await render(browser, { ...input, code, theme: 'shkolkovo-stripes' }, cache)
   assert.equal(tall.width, stripes.width)
   assert.ok(tall.height > stripes.height)
+
+  const page = await browser.newPage()
+  for (const result of [stripes, tall]) {
+    const hasWhitePixel = await page.evaluate(async source => {
+      const image = new Image()
+      image.src = source
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = image.width
+      canvas.height = 1
+      const context = canvas.getContext('2d')
+      context.drawImage(image, 0, 1 - image.height)
+      const pixels = context.getImageData(0, 0, image.width, 1).data
+      return pixels.some((red, index) =>
+        index % 4 === 0 && red === 255 && pixels[index + 1] === 255 && pixels[index + 2] === 255)
+    }, `data:image/png;base64,${result.png.toString('base64')}`)
+    assert.equal(hasWhitePixel, false, `Белые пиксели в нижней строке PNG высотой ${result.height}px`)
+  }
 })

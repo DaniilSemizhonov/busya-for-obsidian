@@ -115,6 +115,8 @@ body { margin: 0; }
 main {
   ${backgroundImage}
   width: ${width}px;
+  /* Fill the whole pixel area captured by Playwright. */
+  height: calc-size(auto, round(up, size, 1px));
   padding: ${padding}px;
   background: ${background ?? theme.background};
 }
@@ -149,7 +151,7 @@ export async function render(browser, input, cacheDirectory) {
   const options = settings(input)
   const theme = themes[options.theme]
   const cacheKey = sha256(JSON.stringify({
-    version: '3', browser: browser.version(), options, theme: { ...theme, backgroundImage: theme.backgroundImage?.sha256 },
+    version: '4', browser: browser.version(), options, theme: { ...theme, backgroundImage: theme.backgroundImage?.sha256 },
   }))
   const directory = resolve(cacheDirectory)
   await mkdir(directory, { recursive: true, mode: 0o700 })
