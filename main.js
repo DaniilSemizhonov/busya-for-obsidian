@@ -2248,6 +2248,7 @@ class ForecastView extends ItemView {
 }
 
 const KP_ORIGIN = new URL(API).origin;
+const KP_SESSION_ID = 'busya-kp-session';
 const KP_PROJECT = '06 Проекты/Информатик БУ';
 const KP_BOARD = KP_PROJECT + '/Доска.md';
 const KP_RUSSIAN_MONTHS = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
@@ -2261,6 +2262,12 @@ const KP_CHANNELS = {
   'Разборы': { note: 'Канал разборов', background: 'светлый лист, логотип сверху, `inf shkolkovo` снизу' }
 };
 
+class KpSessionExpired extends Error {
+  constructor() {
+    super('Сессия КП истекла или доступ закрыт. Войди через Telegram ещё раз.');
+  }
+}
+
 async function kpRequest(path, cookie, method = 'GET') {
   let response;
   try {
@@ -2270,6 +2277,7 @@ async function kpRequest(path, cookie, method = 'GET') {
   } catch {
     throw new Error('Не удалось подключиться к сайту КП.');
   }
+  if (cookie?.startsWith('plan_session=') && [401, 403].includes(response.status)) throw new KpSessionExpired();
   if (response.status !== 200) throw new Error('Сайт КП ответил ошибкой ' + response.status + '.');
   return response;
 }
@@ -2313,7 +2321,7 @@ function kpDay(text, reference) {
 
 function kpCalendarPosts(html, month) {
   const filter = html.querySelector('select[name="who"]');
-  if (!filter) throw new Error('Войди в КП через Telegram и проверь, что у аккаунта есть доступ.');
+  if (!filter) throw new KpSessionExpired();
   if (filter.value !== 'me') {
     throw new Error('Укажи своё имя в настройках сайта КП, чтобы он показал «Мои посты».');
   }
@@ -2633,8 +2641,25 @@ async function kpImport(app, posts) {
 }
 
 class ContentPlanImportModal extends Modal {
+  busy = false;
+
+  setSession(cookie) {
+    this.app.secretStorage.setSecret(KP_SESSION_ID, cookie || '');
+    this.session = cookie;
+  }
+
+  async sessionPage(path) {
+    const response = await kpRequest(path, this.session);
+    const refreshed = kpCookie(response, 'plan_session');
+    if (refreshed && refreshed !== this.session) this.setSession(refreshed);
+    return kpHtml(response);
+  }
+
   onOpen() {
     this.setTitle('Импорт постов из КП');
+    const saved = this.app.secretStorage.getSecret(KP_SESSION_ID);
+    this.session = /^plan_session=[A-Za-z0-9_-]+$/.test(saved) ? saved : null;
+    this.nonce = null;
     this.first = currentMonth();
     this.last = this.first;
     this.contentEl.createEl('p', { text: 'Импортируются посты, где ты указан копирайтером. Выбери первый и последний месяц целиком.' });
@@ -2646,7 +2671,12 @@ class ContentPlanImportModal extends Modal {
     this.telegram = this.contentEl.createEl('a', { text: 'Открыть Telegram', attr: { hidden: '', target: '_blank', rel: 'noopener noreferrer' } });
     new Setting(this.contentEl)
       .addButton(button => {
-        this.loginButton = button.setButtonText('Войти через Telegram').onClick(() => this.run(button, async () => {
+        this.loginButton = button.onClick(() => this.run(async () => {
+          if (this.session) {
+            this.setSession(null);
+            this.status.setText('Сохранённая сессия КП удалена с устройства.');
+            return;
+          }
           const response = await kpRequest('/login/start', undefined, 'POST');
           const nonce = kpCookie(response, 'plan_login');
           const url = new URL(response.json.url);
@@ -2656,28 +2686,34 @@ class ContentPlanImportModal extends Modal {
           this.nonce = nonce;
           this.telegram.href = url.href;
           this.telegram.hidden = false;
-          this.importButton.setDisabled(false);
           this.status.setText('Открой Telegram, подтверди вход в боте и нажми «Импортировать».');
         }));
-        button.setDisabled(Boolean(this.session));
       })
       .addButton(button => {
-        this.importButton = button.setButtonText('Импортировать').setCta().setDisabled(!this.session)
-          .onClick(() => this.run(button, () => this.importPosts()));
+        this.importButton = button.setButtonText('Импортировать').setCta()
+          .onClick(() => this.run(() => this.importPosts()));
       });
-    if (this.session) this.status.setText('Вход в КП подтверждён.');
+    this.updateButtons();
+    if (this.session) this.status.setText('Вход в КП сохранён. Можно импортировать посты.');
   }
 
-  async run(button, action) {
+  updateButtons() {
+    this.loginButton.setButtonText(this.session ? 'Забыть вход в КП' : 'Войти через Telegram').setDisabled(this.busy);
+    this.importButton.setDisabled(this.busy || (!this.session && !this.nonce));
+  }
+
+  async run(action) {
     if (this.busy) return;
     this.busy = true;
-    button.setDisabled(true);
+    this.updateButtons();
     try { await action(); }
-    catch (error) { this.status.setText(errorText(error)); }
+    catch (error) {
+      if (error instanceof KpSessionExpired) this.setSession(null);
+      this.status.setText(errorText(error));
+    }
     finally {
       this.busy = false;
-      this.loginButton.setDisabled(Boolean(this.session));
-      this.importButton.setDisabled(!this.session && !this.nonce);
+      this.updateButtons();
     }
   }
 
@@ -2689,23 +2725,22 @@ class ContentPlanImportModal extends Modal {
       if (state === 'waiting') throw new Error('Подтверди вход в боте Telegram и повтори импорт.');
       this.nonce = null;
       this.telegram.hidden = true;
-      this.session = state === 'ok' ? kpCookie(response, 'plan_session') : null;
-      if (!this.session) throw new Error('Срок входа истёк или сайт отклонил вход. Нажми «Войти через Telegram» ещё раз.');
+      const session = state === 'ok' ? kpCookie(response, 'plan_session') : null;
+      if (!session) throw new Error('Срок входа истёк или сайт отклонил вход. Нажми «Войти через Telegram» ещё раз.');
+      this.setSession(session);
     }
     this.status.setText('Читаю календарь КП…');
     const entries = new Map();
     for (const month of months) {
       const path = '/calendar?who=me&deadlines=0&hide_past=0&view=list&month=' + month;
-      const html = kpHtml(await kpRequest(path, this.session));
-      if (!html.querySelector('select[name="who"]')) this.session = null;
+      const html = await this.sessionPage(path);
       for (const entry of kpCalendarPosts(html, month)) entries.set(entry.id, entry);
     }
     const posts = [];
     // Read every card before writing any notes. Each calendar entry can also belong to a designer.
     for (const [index, entry] of [...entries.values()].entries()) {
       this.status.setText('Читаю карточки КП · ' + (index + 1) + ' из ' + entries.size);
-      const response = await kpRequest('/post/' + entry.id + '?partial=1', this.session);
-      const post = kpParsePost(kpHtml(response), entry);
+      const post = kpParsePost(await this.sessionPage('/post/' + entry.id + '?partial=1'), entry);
       if (post) posts.push(post);
     }
     if (!posts.length) {
