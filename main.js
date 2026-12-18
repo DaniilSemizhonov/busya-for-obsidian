@@ -2504,11 +2504,13 @@ function kpBoardSections(content) {
   return { lines, sections };
 }
 
+const KP_QUEUE = /Бэклог|В\s+очереди/i;
+
 function kpLane(sections, post) {
   const pattern = post.checked.has('posted_tg') ? /Опубликован/i
     : post.checked.has('text_checked') && (!post.deadlineTz || post.checked.has('design_checked')) ? /Готовы/i
-    : [...post.checked].some(key => /^(?:tz_|text_|design_)/.test(key)) ? /ТЗ и дизайн/i : /Бэклог/i;
-  return sections.find(section => pattern.test(section.name)) ?? sections.find(section => /Бэклог/i.test(section.name));
+    : [...post.checked].some(key => /^(?:tz_|text_|design_)/.test(key)) ? /ТЗ и дизайн/i : KP_QUEUE;
+  return sections.find(section => pattern.test(section.name)) ?? sections.find(section => KP_QUEUE.test(section.name));
 }
 
 function kpLegacyMatch(note, post) {
@@ -2535,8 +2537,11 @@ async function kpImport(app, posts) {
   } catch { throw new Error('Не удалось прочитать настройки Kanban в «Доска.md».'); }
   const folder = settings['new-note-folder'] || KP_PROJECT + '/Посты';
   const templateFile = vault.getFileByPath(settings['new-note-template'] || 'System/Templates/Пост Информатик БУ.md');
-  if (!templateFile || !vault.getFolderByPath(folder) || !kpBoardSections(currentBoard).sections.some(section => /Бэклог/i.test(section.name))) {
-    throw new Error('Проверь папку новых заметок, шаблон и колонку «Бэклог» в настройках доски.');
+  if (!templateFile || !vault.getFolderByPath(folder)) {
+    throw new Error('Проверь папку новых заметок и шаблон в настройках доски.');
+  }
+  if (!kpBoardSections(currentBoard).sections.some(section => KP_QUEUE.test(section.name))) {
+    throw new Error('На доске нужна колонка «В очереди» или «Бэклог».');
   }
   const template = kpTemplate(await vault.read(templateFile));
   const notes = [];
@@ -2606,7 +2611,7 @@ async function kpImport(app, posts) {
   const byFile = new Map(cards.map(card => [card.file, card]));
   await vault.process(board, current => {
     const { lines, sections } = kpBoardSections(current);
-    if (!sections.some(section => /Бэклог/i.test(section.name))) throw new Error('Колонка «Бэклог» исчезла с доски во время импорта.');
+    if (!sections.some(section => KP_QUEUE.test(section.name))) throw new Error('Колонка «В очереди» или «Бэклог» исчезла с доски во время импорта.');
     const present = new Set();
     for (const section of sections) {
       for (let i = section.start + 1; i < section.end; i++) {
