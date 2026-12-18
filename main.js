@@ -2375,9 +2375,51 @@ function kpTemplate(template) {
   return body;
 }
 
+const KP_BRIEF = /^> \[!note\] ТЗ из таблицы(?:\r?\n>[^\r\n]*)*/m;
+
+function kpBrief(post) {
+  const details = [
+    '**Тема в таблице:** ' + post.topic.replace(/\s+/g, ' '),
+    '**Выход:** ' + [post.date, post.time].filter(Boolean).join(' '),
+    '**Дизайн:** ' + post.designer.replace(/\s+/g, ' '),
+    '[Карточка в КП](' + post.source + ')' + (post.sheet ? ' · [Ячейка в таблице](' + post.sheet + ')' : ''),
+    '',
+    post.brief || 'ТЗ в таблице не заполнено.',
+    ...post.attachments.map((path, index) => '[Картинка ТЗ ' + (index + 1) + '](' + KP_ORIGIN + path + ')')
+  ];
+  return '> [!note] ТЗ из таблицы\n' + details.join('\n').split(/\r?\n/).map(line => '> ' + line).join('\n');
+}
+
+function kpTitle(vault, folder, post, file) {
+  const clean = value => value.replace(/[\s\\/:*?"<>|\[\]#^\u0000-\u001f]+/g, ' ').trim().replace(/[. ]+$/, '');
+  const rubric = clean(post.rubric) || 'Пост';
+  const topic = clean(post.topic);
+  const encoder = new TextEncoder();
+  for (let index = 0; ; index++) {
+    const suffix = index ? ' (' + post.date + ' · КП ' + post.id + (index > 1 ? ' · ' + (index - 1) : '') + ')' : '';
+    // Keep the channel and collision suffix even for long Cyrillic filenames.
+    const tail = ' — ' + post.channel + suffix;
+    const budget = 255 - encoder.encode(tail + '.md').length;
+    let prefix = '';
+    let bytes = 0;
+    for (const char of [rubric, topic].filter(Boolean).join(' — ')) {
+      bytes += encoder.encode(char).length;
+      if (bytes > budget) break;
+      prefix += char;
+    }
+    const title = prefix.trimEnd() + tail;
+    const existing = vault.getAbstractFileByPath(folder + '/' + title + '.md');
+    if (!existing || existing === file) return title;
+  }
+}
+
+function kpRubric(post) {
+  return post.rubric.replace(/[\[\]#|^\r\n]/g, ' ').trim();
+}
+
 function kpRenderNote(template, post, title) {
   const channel = KP_CHANNELS[post.channel];
-  const rubric = post.rubric.replace(/[\[\]#|^\r\n]/g, ' ').trim();
+  const rubric = kpRubric(post);
   const extra = [];
   if (['Бустер инфы', 'Теория ОГЭ'].includes(rubric)) extra.push('Сверено с материалом вебинаров, противоречий нет');
   if (rubric === 'Про курс' && post.channel !== 'Разборы') extra.push('Есть ссылка на покупку курса');
@@ -2398,22 +2440,40 @@ function kpRenderNote(template, post, title) {
     'hashtag ? "`" + hashtag + "`" : ""': hashtag ? '`#' + hashtag + '`' : '',
     'extra.map(t => "- [ ] " + t).join("\\n") + (extra.length ? "\\n" : "")': extra.map(item => '- [ ] ' + item + '\n').join('')
   };
-  const details = [
-    '**Тема в таблице:** ' + post.topic.replace(/\s+/g, ' '),
-    '**Выход:** ' + [post.date, post.time].filter(Boolean).join(' '),
-    '**Дизайн:** ' + post.designer.replace(/\s+/g, ' '),
-    '[Карточка в КП](' + post.source + ')' + (post.sheet ? ' · [Ячейка в таблице](' + post.sheet + ')' : ''),
-    '',
-    post.brief || 'ТЗ в таблице не заполнено.',
-    ...post.attachments.map((path, index) => '[Картинка ТЗ ' + (index + 1) + '](' + KP_ORIGIN + path + ')')
-  ];
   return template
     .replace(/<%\s*([\s\S]*?)\s*%>/g, (_tag, key) => substitutions[key])
     .replace(/^deadline_tz:[ \t]*$/m, 'deadline_tz: ' + post.deadlineTz)
     .replace(/^deadline_text:[ \t]*$/m, 'deadline_text: ' + post.deadlineText)
     .replace(/^publish_date:[ \t]*$/m, 'publish_date: ' + post.date + '\nkp_url: ' + JSON.stringify(post.source))
-    .replace(/^> \[!note\] ТЗ из таблицы\r?\n(?:>[^\r\n]*(?:\r?\n|$))*/m,
-      () => '> [!note] ТЗ из таблицы\n' + details.join('\n').split(/\r?\n/).map(line => '> ' + line).join('\n') + '\n');
+    .replace(KP_BRIEF, () => kpBrief(post));
+}
+
+async function kpUpdateNote(app, note, post, title) {
+  const { file, fields } = note;
+  const values = {
+    title, kp_url: post.source, channel: post.channel, rubric: kpRubric(post),
+    publish_date: post.date, deadline_tz: post.deadlineTz, deadline_text: post.deadlineText
+  };
+  const changes = Object.entries(values).filter(([key, value]) => {
+    const old = fields[key];
+    return (old instanceof Date ? old.toISOString().slice(0, 10) : old ?? '') !== value;
+  });
+  if (changes.length) {
+    await app.fileManager.processFrontMatter(file, data => {
+      for (const [key, value] of changes) data[key] = value || null;
+    });
+  }
+  const brief = kpBrief(post);
+  if (note.brief === brief) return changes.length > 0;
+  await app.vault.process(file, raw => {
+    const start = getFrontMatterInfo(raw).contentStart;
+    const body = raw.slice(start);
+    const nl = raw.includes('\r\n') ? '\r\n' : '\n';
+    const block = brief.replace(/\n/g, nl);
+    return raw.slice(0, start) + (KP_BRIEF.test(body)
+      ? body.replace(KP_BRIEF, () => block) : block + nl + nl + body);
+  });
+  return true;
 }
 
 function kpBoardSections(content) {
@@ -2474,72 +2534,94 @@ async function kpImport(app, posts) {
     try { fields = info.exists ? parseYaml(info.frontmatter) : null; } catch { continue; }
     if (!fields || typeof fields !== 'object') continue;
     const topic = raw.match(/^>\s*\*\*Тема в таблице:\*\*\s*(.+)$/m)?.[1];
-    notes.push({ file, fields, topic });
+    const brief = raw.slice(info.contentStart).match(KP_BRIEF)?.[0].replace(/\r\n/g, '\n');
+    notes.push({ file, fields, topic, brief });
   }
-  const bySource = new Map(notes.filter(note => note.fields.kp_url).map(note => [note.fields.kp_url, note.file]));
+  const bySource = new Map();
+  for (const note of notes) {
+    const url = note.fields.kp_url;
+    if (url) bySource.set(url, bySource.has(url) ? null : note);
+  }
   const matches = posts.map(post => bySource.has(post.source) ? [] : notes.filter(note => kpLegacyMatch(note, post)));
   const matchCount = new Map();
   for (const candidates of matches) {
     for (const note of candidates) matchCount.set(note.file.path, (matchCount.get(note.file.path) ?? 0) + 1);
   }
   let created = 0;
+  let updated = 0;
   let added = 0;
   const ambiguous = [];
   const cards = [];
+  // Obsidian may rewrite link targets on rename, but leave their display names intact.
+  const resolve = target => metadataCache.getFirstLinkpathDest(target, board.path)
+    ?? vault.getFileByPath(target.replace(/\.md$/, '') + '.md')
+    ?? vault.getFileByPath(folder + '/' + target.replace(/\.md$/, '') + '.md');
+  const links = /\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
+  const previous = new Map();
+  for (const [, target] of currentBoard.matchAll(links)) previous.set(target, resolve(target));
   for (const [index, post] of posts.entries()) {
-    let file = bySource.get(post.source);
+    let note = bySource.get(post.source);
     const candidates = matches[index];
-    if (!file && candidates.length) {
+    if (note === null) {
+      ambiguous.push(post.id);
+      continue;
+    }
+    if (!note && candidates.length) {
       if (candidates.length !== 1 || matchCount.get(candidates[0].file.path) !== 1) {
         ambiguous.push(post.id);
         continue;
       }
-      file = candidates[0].file;
-      await app.fileManager.processFrontMatter(file, fields => { fields.kp_url = post.source; });
+      note = candidates[0];
     }
-    if (!file) {
-      const topic = (post.topic || post.rubric).replace(/[^\S ]+|[\\/:*?"<>|\[\]#^\u0000-\u001f]/g, ' ').replace(/ +/g, ' ').trim().slice(0, 95);
-      const base = (post.channel + ' — ' + (topic || 'Пост')).replace(/[. ]+$/, '');
-      let title = base;
-      let suffix = 0;
-      while (vault.getAbstractFileByPath(folder + '/' + title + '.md')) {
-        title = base + ' (' + post.date + ' · КП ' + post.id + (suffix ? ' · ' + suffix : '') + ')';
-        suffix++;
-      }
-      file = await vault.create(folder + '/' + title + '.md', kpRenderNote(template, post, title));
+    let file = note?.file;
+    const dir = file ? file.path.slice(0, file.path.lastIndexOf('/')) : folder;
+    const title = kpTitle(vault, dir, post, file);
+    const path = dir + '/' + title + '.md';
+    const oldTitle = file?.basename;
+    if (file) {
+      const changed = await kpUpdateNote(app, note, post, title);
+      const rename = file.path !== path;
+      if (rename) await app.fileManager.renameFile(file, path);
+      if (changed || rename) updated++;
+    } else {
+      file = await vault.create(path, kpRenderNote(template, post, title));
       created++;
     }
-    cards.push({ file, post });
+    cards.push({ file, post, oldTitle, date: post.deadlineText || post.deadlineTz || post.date });
   }
+  const byFile = new Map(cards.map(card => [card.file, card]));
   await vault.process(board, current => {
     const { lines, sections } = kpBoardSections(current);
     if (!sections.some(section => /Бэклог/i.test(section.name))) throw new Error('Колонка «Бэклог» исчезла с доски во время импорта.');
     const present = new Set();
     for (const section of sections) {
-      for (const line of lines.slice(section.start + 1, section.end)) {
+      for (let i = section.start + 1; i < section.end; i++) {
+        const line = lines[i];
         if (!/^\s*-\s+\[[ xX]\]/.test(line)) continue;
-        for (const match of line.matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
-          const target = match[1];
-          const file = metadataCache.getFirstLinkpathDest(target, board.path)
-            ?? vault.getFileByPath(target.replace(/\.md$/, '') + '.md')
-            ?? vault.getFileByPath(folder + '/' + target.replace(/\.md$/, '') + '.md');
-          if (file) present.add(file.path);
-        }
+        let date;
+        lines[i] = line.replace(links, (link, target, anchor, alias) => {
+          const file = previous.get(target) ?? resolve(target);
+          const card = byFile.get(file);
+          if (!card) return link;
+          present.add(file.path);
+          date ??= card.date;
+          const label = alias && alias !== card.oldTitle ? alias : file.basename;
+          return '[[' + file.path.slice(0, -3) + (anchor ?? '') + '|' + label + ']]';
+        });
+        if (date) lines[i] = lines[i].replace(/@\{\d{4}-\d{2}-\d{2}\}/, '@{' + date + '}');
       }
     }
     const additions = new Map();
-    for (const { file, post } of cards) {
+    for (const { file, post, date } of cards) {
       if (present.has(file.path)) continue;
       present.add(file.path);
       const section = kpLane(sections, post);
       const link = '[[' + file.path.slice(0, -3) + '|' + file.basename + ']]';
-      const date = post.deadlineText || post.deadlineTz || post.date;
       const card = '- [' + (/Опубликован/i.test(section.name) && post.checked.has('posted_tg') ? 'x' : ' ') + '] ' + link + ' @{' + date + '}';
       if (!additions.has(section)) additions.set(section, []);
       additions.get(section).push(card);
       added++;
     }
-    if (!added) return current;
     for (const [section, list] of [...additions].sort((a, b) => b[0].start - a[0].start)) {
       let insert = section.end;
       while (insert > section.start + 1 && !lines[insert - 1].trim()) insert--;
@@ -2547,7 +2629,7 @@ async function kpImport(app, posts) {
     }
     return lines.join(current.includes('\r\n') ? '\r\n' : '\n');
   });
-  return { created, added, ambiguous };
+  return { created, updated, added, ambiguous };
 }
 
 class ContentPlanImportModal extends Modal {
@@ -2631,8 +2713,8 @@ class ContentPlanImportModal extends Modal {
       return;
     }
     this.status.setText('Записываю заметки и карточки…');
-    const { created, added, ambiguous } = await kpImport(this.app, posts);
-    this.status.setText('Постов в КП: ' + posts.length + '. Создано заметок: ' + created + '. Добавлено карточек: ' + added + '.'
+    const { created, updated, added, ambiguous } = await kpImport(this.app, posts);
+    this.status.setText('Постов в КП: ' + posts.length + '. Создано заметок: ' + created + '. Обновлено: ' + updated + '. Добавлено карточек: ' + added + '.'
       + (ambiguous.length ? ' Неоднозначные совпадения пропущены: ' + ambiguous.map(id => '№ ' + id).join(', ') + '.' : ''));
   }
 
@@ -2681,7 +2763,7 @@ class ForecastSettings extends PluginSettingTab {
     publisherSettings.display();
     containerEl.createEl('h3', {text: 'Контент-план'});
     new Setting(containerEl).setName('Импорт постов из КП')
-      .setDesc('Создаёт заметки по шаблону и добавляет недостающие карточки на доску «Информатик БУ».')
+      .setDesc('Создаёт и обновляет заметки и карточки на доске «Информатик БУ».')
       .addButton(button => button.setButtonText('Открыть импорт').onClick(() => plugin.openContentPlanImport()));
     containerEl.createEl('h3', {text: 'Прогноз дохода'});
     new Setting(containerEl)
