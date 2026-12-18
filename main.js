@@ -2269,10 +2269,16 @@ class KpSessionExpired extends Error {
 }
 
 async function kpRequest(path, cookie, method = 'GET') {
+  const headers = cookie ? { Cookie: cookie } : {};
+  // На iOS встроенный браузер может подставить локальный Origin, который КП отклоняет.
+  if (method === 'POST' && path === '/login/start') {
+    headers.Origin = KP_ORIGIN;
+    headers.Referer = KP_ORIGIN + '/login';
+  }
   let response;
   try {
     response = await requestUrl({
-      url: KP_ORIGIN + path, method, headers: cookie ? { Cookie: cookie } : {}, throw: false
+      url: KP_ORIGIN + path, method, headers, throw: false
     });
   } catch {
     throw new Error('Не удалось подключиться к сайту КП.');
