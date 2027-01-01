@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import case, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from .auth_qr import read_qr
 from .cli import allowed_channels
 from .db import Account, Batch, Channel, Image, Message, database_sessions, utc_stamp
 from .markdown import parse_note
@@ -220,6 +221,14 @@ def create_app(sessions=None, token=None):
         if not account or account.checked_at < utc_stamp() - CHANNEL_FRESHNESS:
             return {"status": "worker_unavailable"}
         return {"status": account.status, "user_id": account.telegram_user_id, "checked_at": utc(account.checked_at)}
+
+    @private.get("/telegram/auth-qr", response_class=Response)
+    async def telegram_auth_qr():
+        png = await read_qr()
+        headers = {"Cache-Control": "no-store"}
+        if not png:
+            return Response(status_code=204, headers=headers)
+        return Response(png, media_type="image/png", headers=headers)
 
     @private.get("/channels")
     def channels(db=Depends(database)):

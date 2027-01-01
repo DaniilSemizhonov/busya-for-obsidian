@@ -16,6 +16,7 @@ from tempfile import NamedTemporaryFile
 import qrcode
 from telethon import errors, functions, types, utils
 
+from .auth_qr import share_qr
 from .session import connected_client, session_lock, session_path
 from .telegram import (
     Quiz,
@@ -96,7 +97,7 @@ def secret_input(prompt):
             raise TelegramCheckError("Терминал не поддерживает скрытый ввод.") from None
 
 
-async def authenticate_by_qr(client):
+async def authenticate_by_qr(client, *, obsidian=False):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise TelegramCheckError("Для входа по QR откройте интерактивную консоль.")
     login = await client.qr_login()
@@ -108,6 +109,10 @@ async def authenticate_by_qr(client):
     try:
         # Telethon должен подписаться на подтверждение до показа QR.
         await asyncio.sleep(0)
+        if obsidian:
+            async with share_qr(code):
+                print("QR доступен в Obsidian: Настройки → Busya → Telegram → Показать QR.")
+                return await confirmation
         code.print_ascii(tty=True)
         return await confirmation
     except TimeoutError:
@@ -124,7 +129,7 @@ async def authenticate_by_qr(client):
                 await confirmation
 
 
-async def account(client, *, authenticate=False, qr=False):
+async def account(client, *, authenticate=False, qr=False, obsidian=False):
     me = await client.get_me()
     if me is None and authenticate:
         if not sys.stdin.isatty():
@@ -138,7 +143,7 @@ async def account(client, *, authenticate=False, qr=False):
         except errors.SessionPasswordNeededError:
             me = await client.sign_in(password=secret_input("Пароль двухэтапной аутентификации: "))
     elif me is None and qr:
-        me = await authenticate_by_qr(client)
+        me = await authenticate_by_qr(client, obsidian=obsidian)
     if not isinstance(me, types.User) or me.bot:
         raise TelegramCheckError("Требуется авторизация личного аккаунта. Выполните auth.")
     return me
@@ -271,7 +276,7 @@ async def run(args):
     qr_auth = args.command == "auth-qr"
     async with connected_client(path, auth=phone_auth or qr_auth, receive_updates=qr_auth) as client:
         if phone_auth or qr_auth:
-            me = await account(client, authenticate=phone_auth, qr=qr_auth)
+            me = await account(client, authenticate=phone_auth, qr=qr_auth, obsidian=qr_auth and args.obsidian)
         else:
             me = await asyncio.wait_for(account(client), timeout=30)
         if args.command in {"auth", "auth-qr", "status"}:
@@ -291,7 +296,8 @@ def main():
     parser = argparse.ArgumentParser(description="Проверка нативной отложки Telegram.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="команда")
     commands.add_parser("auth", help="авторизовать личный аккаунт по номеру")
-    commands.add_parser("auth-qr", help="авторизовать личный аккаунт по QR")
+    qr = commands.add_parser("auth-qr", help="авторизовать личный аккаунт по QR")
+    qr.add_argument("--obsidian", action="store_true", help="показать QR в Busya вместо консоли")
     commands.add_parser("status", help="проверить авторизацию")
     commands.add_parser("channels", help="показать каналы с правом публикации")
     commands.add_parser("disconnect", help="удалить локальную сессию")
