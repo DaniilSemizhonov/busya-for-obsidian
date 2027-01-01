@@ -15,6 +15,7 @@ services:
       TELEGRAM_ALLOWED_CHANNEL_IDS: ${TELEGRAM_ALLOWED_CHANNEL_IDS:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       BACKEND_API_TOKEN: ${BACKEND_API_TOKEN:-}
+      TELEGRAM_LOGIN_TOKEN: ${TELEGRAM_LOGIN_TOKEN:-}
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-Europe/Moscow}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
     ports:
@@ -35,7 +36,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
-    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:f0deb438a58d9dcccc6e9da8e4d9acba5403d9a0c243fff308c4c6670148f299
+    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:dc140c957243667c5bb70f1e66885b416f7412b93849e881be6aa177d384eee9
   worker:
     restart: unless-stopped
     init: true
@@ -52,6 +53,7 @@ services:
       TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
       TELEGRAM_SESSION_PATH: ${TELEGRAM_SESSION_PATH:-/session/telegram.session}
+      TELEGRAM_LOGIN_ENABLED: '1'
       TELEGRAM_SPAM_MODE: ${TELEGRAM_SPAM_MODE:-off}
       TELEGRAM_SPAM_GROUP_IDS: ${TELEGRAM_SPAM_GROUP_IDS:-}
       TELEGRAM_SPAM_PHRASES: ${TELEGRAM_SPAM_PHRASES:-}
@@ -73,7 +75,7 @@ services:
       interval: 20s
       timeout: 5s
       retries: 3
-    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:f0deb438a58d9dcccc6e9da8e4d9acba5403d9a0c243fff308c4c6670148f299
+    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-api@sha256:dc140c957243667c5bb70f1e66885b416f7412b93849e881be6aa177d384eee9
   renderer:
     restart: unless-stopped
     init: true
@@ -99,7 +101,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-renderer@sha256:d9e5e6e649eecd8b79e798a9ce89fcedb97298a6005283da04432c537134e963
+    image: ghcr.io/daniilsemizhonov/busya-for-obsidian-renderer@sha256:8583b11e8a0c9e939821d0d0888ae13ec8de77987867bcac66ce44657e8fab3e
 networks:
   renderer_internal:
     internal: true
