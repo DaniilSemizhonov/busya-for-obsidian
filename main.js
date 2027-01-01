@@ -198,12 +198,17 @@ var PublisherApi = class {
   status() {
     return this.json("/telegram/status");
   }
-  async authQr() {
-    const response = await this.send("/telegram/auth-qr");
-    if (response.status === 204) return null;
-    const mime = Object.entries(response.headers).find(([key]) => key.toLowerCase() === "content-type")?.[1];
-    if (mime !== "image/png") throw new Error("Сервер не вернул PNG с QR-кодом.");
-    return new Blob([response.arrayBuffer], { type: mime });
+  startTelegramLogin() {
+    return this.json("/telegram/login", {});
+  }
+  telegramLoginStatus(id) {
+    return this.json(`/telegram/login/${encodeURIComponent(id)}`);
+  }
+  telegramLoginPassword(id, password) {
+    return this.json(`/telegram/login/${encodeURIComponent(id)}/password`, {password});
+  }
+  async cancelTelegramLogin(id) {
+    await this.send(`/telegram/login/${encodeURIComponent(id)}`, {method: "DELETE"});
   }
   parse(markdown, attachments, minusError = false) {
     return this.json("/notes/parse", { markdown, attachments, ...minusError ? { minus_error: true } : {} });
@@ -1702,6 +1707,7 @@ var publicationHighlight = import_view.ViewPlugin.fromClass(class {
 var SECRET_ID = "obsidian-telegram-publisher-api";
 var DEFAULTS = {
   tokenSecretId: SECRET_ID,
+  loginSecretId: "busya-telegram-login",
   url: "http://127.0.0.1:8000",
   mobileUrl: "",
   channel: "",
@@ -1745,18 +1751,30 @@ var TelegramPublisher = class extends import_obsidian4.Plugin {
     if (mobileUrl.trim()) list.push(backendUrl(mobileUrl));
     return list;
   }
-  api() {
+  serverBase() {
     const base = connectionUrl(this.data.settings.url, this.data.settings.mobileUrl, import_obsidian4.Platform.isMobile);
     const settings = this.data.settings;
-    const token = settings.tokenSecretId && this.app.secretStorage.getSecret(settings.tokenSecretId)?.trim();
-    if (!token) {
-      throw new Error("Выберите секрет Obsidian с токеном API в настройках Busya → Telegram.");
-    }
     if (!Array.isArray(settings.tokenServers)) settings.tokenServers = this.trustedServers();
     if (!settings.tokenServers.includes(base)) {
       throw new Error("Адрес сервера изменился. Проверьте адрес и нажмите «Подтвердить адреса» в настройках Busya → Telegram.");
     }
-    return new PublisherApi(base, token);
+    return base;
+  }
+  api() {
+    const id = this.data.settings.tokenSecretId;
+    const token = id && this.app.secretStorage.getSecret(id)?.trim();
+    if (!token) {
+      throw new Error("Выберите секрет Obsidian с токеном API в настройках Busya → Telegram.");
+    }
+    return new PublisherApi(this.serverBase(), token);
+  }
+  loginApi() {
+    const id = this.data.settings.loginSecretId;
+    const token = id && this.app.secretStorage.getSecret(id)?.trim();
+    if (!token) {
+      throw new Error("Выберите секрет Obsidian с TELEGRAM_LOGIN_TOKEN в настройках Busya → Telegram.");
+    }
+    return new PublisherApi(this.serverBase(), token);
   }
   persist() {
     this.saveQueue = this.saveQueue.catch(() => void 0).then(() => this.saveSection("publisher", this.data));
@@ -1835,44 +1853,77 @@ class TelegramAuthQrModal extends import_obsidian4.Modal {
     this.statusEl = this.contentEl.createEl("p", {attr: {role: "status"}});
     this.imageEl = this.contentEl.createEl("img", {cls: "busya-auth-qr", attr: {alt: "QR-код для входа в Telegram"}});
     this.imageEl.hidden = true;
-    this.controller = new AbortController();
-    void this.refresh(this.controller.signal);
+    this.form = this.contentEl.createEl("form", {cls: "busya-login-form"});
+    this.form.hidden = true;
+    this.passwordEl = this.form.createEl("input", {type: "password", attr: {
+      "aria-label": "Пароль двухэтапной аутентификации", placeholder: "Пароль 2FA", autocomplete: "off", required: "", maxlength: "1024"
+    }});
+    this.form.createEl("button", {type: "submit", text: "Подтвердить"});
+    this.form.addEventListener("submit", event => {
+      event.preventDefault();
+      const password = this.passwordEl.value;
+      this.passwordEl.value = "";
+      this.form.hidden = true;
+      this.statusEl.setText("Проверяем пароль…");
+      void this.update(() => this.api.telegramLoginPassword(this.attempt, password));
+    });
+    this.retry = this.contentEl.createEl("button", {text: "Начать заново"});
+    this.retry.addEventListener("click", () => void this.start());
+    void this.start();
   }
 
-  async refresh(signal) {
-    let image;
-    let status;
+  async start() {
+    this.retry.hidden = true;
+    this.statusEl.setText("Запрашиваем QR у сервера…");
+    if (this.attempt) await this.api.cancelTelegramLogin(this.attempt).catch(() => {});
+    if (!this.closed) await this.update(() => this.api.startTelegramLogin());
+  }
+
+  async update(request) {
     try {
-      image = await this.api.authQr();
-      if (image) {
-        this.seenQr = true;
-        status = "Отсканируйте QR-код телефоном.";
+      const login = await request();
+      if (this.closed) {
+        await this.api.cancelTelegramLogin(login.id).catch(() => {});
+        return;
+      }
+      this.attempt = login.id;
+      this.imageEl.hidden = login.status !== "scan";
+      if (login.status === "scan") {
+        const src = `data:image/png;base64,${login.png}`;
+        if (this.imageEl.getAttribute("src") !== src) this.imageEl.src = src;
       } else {
-        status = this.seenQr
-          ? "QR больше не активен. Проверьте консоль: вход мог завершиться, потребовать пароль 2FA или истечь."
-          : "Ожидание QR. На сервере запустите python -m app.cli auth-qr --obsidian.";
+        this.imageEl.removeAttribute("src");
+      }
+      const messages = {
+        starting: "Запрашиваем QR у сервера…",
+        scan: "Отсканируйте QR-код телефоном.",
+        checking_password: "Проверяем пароль…",
+        authorized: "Telegram авторизован. Worker подхватит сессию автоматически.",
+        cancelled: "Вход отменён."
+      };
+      this.statusEl.setText(login.detail ?? messages[login.status] ?? "Вход не завершился.");
+      this.form.hidden = login.status !== "password";
+      if (login.status === "password") {
+        this.passwordEl.focus();
+      } else if (["starting", "scan", "checking_password"].includes(login.status)) {
+        this.timer = window.setTimeout(() => void this.update(() => this.api.telegramLoginStatus(this.attempt)), 1500);
+      } else {
+        this.retry.hidden = login.status === "authorized";
       }
     } catch (error) {
-      status = errorText(error);
+      if (this.closed) return;
+      this.imageEl.hidden = true;
+      this.imageEl.removeAttribute("src");
+      this.statusEl.setText(errorText(error));
+      this.retry.hidden = false;
     }
-    if (signal.aborted) return;
-    this.setImage(image);
-    this.statusEl.setText(status);
-    this.timer = window.setTimeout(() => void this.refresh(signal), 2000);
-  }
-
-  setImage(image) {
-    if (this.imageUrl) URL.revokeObjectURL(this.imageUrl);
-    this.imageUrl = image ? URL.createObjectURL(image) : null;
-    this.imageEl.hidden = !this.imageUrl;
-    if (this.imageUrl) this.imageEl.src = this.imageUrl;
-    else this.imageEl.removeAttribute("src");
   }
 
   onClose() {
-    this.controller.abort();
+    this.closed = true;
     window.clearTimeout(this.timer);
-    this.setImage(null);
+    if (this.attempt) void this.api.cancelTelegramLogin(this.attempt).catch(() => {});
+    this.passwordEl.value = "";
     this.contentEl.empty();
   }
 }
@@ -1935,11 +1986,18 @@ var PublisherSettings = class extends import_obsidian4.PluginSettingTab {
           new import_obsidian4.Notice(errorText(error));
         }
       }));
+    new import_obsidian4.Setting(root).setName("Токен входа в Telegram")
+      .setDesc("Выберите секрет Obsidian со значением TELEGRAM_LOGIN_TOKEN.")
+      .addComponent(element => new import_obsidian4.SecretComponent(this.app, element)
+        .setValue(settings.loginSecretId)
+        .onChange(value => {
+          settings.loginSecretId = value ?? "";
+          persist();
+        }));
     new import_obsidian4.Setting(root).setName("Вход в Telegram по QR")
-      .setDesc("Показывает временный QR-код, запрошенный на сервере.")
-      .addButton(button => button.setButtonText("Показать QR").onClick(() => {
+      .addButton(button => button.setButtonText("Войти по QR").onClick(() => {
         try {
-          const modal = new TelegramAuthQrModal(this.publisher, this.publisher.api());
+          const modal = new TelegramAuthQrModal(this.publisher, this.publisher.loginApi());
           this.publisher.authQrModal = modal;
           modal.open();
         } catch (error) {
@@ -2919,7 +2977,7 @@ module.exports = class Busya extends TelegramPublisher {
     if (!latest) return;
     this.store = latest;
     Object.assign(this.settings, latest.forecast);
-    Object.assign(this.data.settings, {tokenSecretId: SECRET_ID}, latest.publisher?.settings);
+    Object.assign(this.data.settings, {tokenSecretId: SECRET_ID, loginSecretId: DEFAULTS.loginSecretId}, latest.publisher?.settings);
     this.data.batches = latest.publisher?.batches ?? this.data.batches;
     if ('secretSync' in latest) {
       delete latest.secretSync;

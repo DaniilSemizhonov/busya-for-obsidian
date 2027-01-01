@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from telethon import errors, functions, types, utils
 
+from .auth_qr import local_listener
 from .cli import RPC_MESSAGES, SEND_REJECTIONS, account, allowed_channels
 from .db import Account, Batch, Channel, Image, Message, database_sessions, set_message, utc_stamp
 from .media import render_task_png, validate_image
@@ -19,6 +20,7 @@ from .telegram import (
     MIN_LEAD, TelegramCheckError, new_random_id, publishable_channels, quiz_request, response_scheduled_id,
     scheduled_history, check_quiz_content,
 )
+from .telegram_login import TelegramLogin, login_socket_path
 
 
 LOG = logging.getLogger("publisher")
@@ -412,11 +414,29 @@ async def serve(sessions, path):
             await asyncio.sleep(5)
 
 
+async def run_worker(sessions, path):
+    if os.environ.get("TELEGRAM_LOGIN_ENABLED") != "1":
+        await serve(sessions, path)
+        return
+
+    def expected_account():
+        with sessions() as db:
+            state = db.get(Account, 1)
+            return state.telegram_user_id if state else None
+
+    login = TelegramLogin(path, expected_account)
+    async with local_listener(login_socket_path(), login.handle):
+        try:
+            await serve(sessions, path)
+        finally:
+            await login.close()
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(message)s")
     logging.getLogger("telethon").setLevel(logging.CRITICAL + 1)
     try:
-        asyncio.run(serve(database_sessions(), session_path()))
+        asyncio.run(run_worker(database_sessions(), session_path()))
     except KeyboardInterrupt:
         pass

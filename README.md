@@ -100,18 +100,11 @@ API слушает `127.0.0.1:8000`. Для удалённого доступа 
 
 ### Вход в Telegram по QR в Obsidian
 
-1. Запусти обновлённый API (`docker compose up -d --build api`) и открой **Настройки → Busya → Telegram → Показать QR**. В Busya должны быть настроены адрес сервера и секрет с `BACKEND_API_TOKEN`.
-2. Останови worker и запусти вход в интерактивном терминале:
+1. Один раз задай `TELEGRAM_LOGIN_TOKEN` в переменных стека Portainer или в `.env`. Это отдельный случайный токен, отличный от `BACKEND_API_TOKEN`. Примени настройки на обновлённых API и worker.
+2. Открой **Настройки → Busya → Telegram**, выбери или создай секрет Obsidian с этим значением в строке **Токен входа в Telegram** и нажми **Войти по QR**.
+3. На телефоне открой **Telegram → Настройки → Устройства → Подключить устройство** и отсканируй QR в Obsidian. Если Telegram запросит пароль 2FA, введи его в том же окне. После входа работающий worker подхватит сессию автоматически.
 
-   ```sh
-   docker compose build worker
-   docker compose stop worker
-   docker compose run --rm --no-deps worker python -m app.cli auth-qr --obsidian
-   ```
-
-3. На телефоне открой **Telegram → Настройки → Устройства → Подключить устройство** и отсканируй код в Obsidian. Если Telegram запросит пароль 2FA, введи его в терминале. После успешного входа запусти `docker compose up -d worker`. Если QR истёк, повтори команду входа.
-
-Для показа QR прямо в терминале запусти `auth-qr` без `--obsidian`.
+Для ручного входа из терминала по-прежнему доступна команда `python -m app.cli auth-qr`.
 
 ## Антиспам в обсуждениях Telegram
 

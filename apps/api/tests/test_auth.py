@@ -1,16 +1,20 @@
 import unittest
-from asyncio import Event, create_task, wait_for
+import os
+from asyncio import Event, create_task, sleep, wait_for
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 import httpx
 from telethon import errors, types
 
 from app.api import create_app
+from app.auth_qr import local_listener
 from app.cli import account, code_delivery_hint
 from app.telegram import TelegramCheckError
+from app.telegram_login import TelegramLogin
 
 
 class AuthTest(unittest.IsolatedAsyncioTestCase):
@@ -125,3 +129,76 @@ class AuthTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await api.get(endpoint, headers=headers)).status_code, 204)
                     self.assertFalse(socket.exists())
             console_qr.assert_not_called()
+
+    async def test_login_started_in_obsidian_supports_2fa_and_cancellation(self):
+        client = AsyncMock()
+        client.get_me.return_value = None
+        scanned = Event()
+        client.sign_in.side_effect = [errors.PasswordHashInvalidError(request=None), types.User(id=456)]
+
+        async def scan():
+            await scanned.wait()
+            raise errors.SessionPasswordNeededError(request=None)
+
+        client.qr_login.return_value = SimpleNamespace(url="tg://login?token=test", wait=scan)
+
+        @asynccontextmanager
+        async def connect(*_args, **_kwargs):
+            yield client
+
+        login = TelegramLogin("test.session", expected_account=lambda: 456)
+        endpoint = "/api/v1/telegram/login"
+        headers = {"Authorization": "Bearer login-token"}
+
+        async def until_status(api, attempt, status):
+            while True:
+                response = await api.get(attempt, headers=headers)
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                if data["status"] == status:
+                    return data
+                await sleep(0.01)
+
+        with (
+            TemporaryDirectory(prefix="login-") as directory,
+            patch.dict(os.environ, {"TELEGRAM_LOGIN_TOKEN": "login-token"}),
+            patch("app.telegram_login.connected_client", connect),
+        ):
+            socket = Path(directory) / "login"
+            with patch("app.telegram_login.login_socket_path", return_value=socket):
+                app = create_app(sessions=object(), token="publishing-token")
+                async with (
+                    local_listener(socket, login.handle),
+                    httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api,
+                ):
+                    try:
+                        denied = await api.post(endpoint, headers={"Authorization": "Bearer publishing-token"})
+                        self.assertEqual(denied.status_code, 401)
+                        started = await api.post(endpoint, headers=headers)
+                        self.assertEqual(started.headers["Cache-Control"], "no-store")
+                        attempt = endpoint + "/" + started.json()["id"]
+                        state = await wait_for(until_status(api, attempt, "scan"), 2)
+                        self.assertTrue(state["png"].startswith("iVBOR"))
+                        self.assertEqual((await api.post(endpoint, headers=headers)).status_code, 409)
+
+                        scanned.set()
+                        state = await wait_for(until_status(api, attempt, "password"), 2)
+                        self.assertNotIn("png", state)
+                        password = attempt + "/password"
+                        await api.post(password, headers=headers, json={"password": "wrong"})
+                        state = await wait_for(until_status(api, attempt, "password"), 2)
+                        self.assertIn("Неверный пароль", state["detail"])
+                        await api.post(password, headers=headers, json={"password": "correct"})
+                        await wait_for(until_status(api, attempt, "authorized"), 2)
+                        self.assertEqual(client.sign_in.await_args_list, [call(password="wrong"), call(password="correct")])
+
+                        scanned.clear()
+                        restarted = await api.post(endpoint, headers=headers)
+                        attempt = endpoint + "/" + restarted.json()["id"]
+                        await wait_for(until_status(api, attempt, "scan"), 2)
+                        cancelled = await api.delete(attempt, headers=headers)
+                        self.assertEqual(cancelled.json()["status"], "cancelled")
+                        self.assertNotIn("png", cancelled.json())
+                        self.assertTrue(login.task.done())
+                    finally:
+                        await login.close()

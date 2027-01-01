@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from sqlalchemy import case, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -21,6 +21,7 @@ from .media import MAX_IMAGE, put_image, put_preview, render_png, render_task_pn
 from .planning import BatchInput, Code, PollFields, PostInput, Digest, PlanError, PlannedMessage, ScheduleSlot, StrictModel, digest, plan, slot_time
 from .queue import DELETE_LEAD, REPLACE_LEAD, message_content
 from .telegram import TelegramCheckError, new_random_id
+from .telegram_login import login_request
 
 
 PREFIX = "/api/v1"
@@ -87,6 +88,10 @@ class PreviewItem(PlannedMessage):
     image_url: str | None = None
 
 
+class LoginPassword(StrictModel):
+    password: SecretStr = Field(min_length=1, max_length=1024)
+
+
 class Preview(BaseModel):
     messages: list[PreviewItem]
     first_at: datetime
@@ -122,10 +127,11 @@ def create_app(sessions=None, token=None):
     if "*" in origins:
         raise ValueError("Для CORS нужны конкретные разрешённые адреса.")
     if origins:
-        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST", "DELETE"],
                            allow_headers=["Authorization", "Content-Type"])
     sessions = sessions or database_sessions()
     token = token if token is not None else os.environ.get("BACKEND_API_TOKEN", "")
+    login_token = os.environ.get("TELEGRAM_LOGIN_TOKEN", "")
 
     def authorize(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
         if not token or not credentials or not compare_digest(credentials.credentials.encode(), token.encode()):
@@ -136,6 +142,38 @@ def create_app(sessions=None, token=None):
             yield db
 
     private = APIRouter(prefix=PREFIX, dependencies=[Depends(authorize)])
+    login_headers = {"Cache-Control": "no-store"}
+
+    def authorize_login(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+        if not login_token or login_token == token:
+            raise HTTPException(503, "Задайте отдельный TELEGRAM_LOGIN_TOKEN на сервере.", headers=login_headers)
+        if not credentials or not compare_digest(credentials.credentials.encode(), login_token.encode()):
+            raise HTTPException(401, "Сервер отклонил токен входа в Telegram.", headers=login_headers)
+
+    async def telegram_login(action, **fields):
+        try:
+            reply = await login_request(action, **fields)
+        except (OSError, ValueError, TimeoutError):
+            raise HTTPException(503, "Worker не отвечает. Убедитесь, что он запущен и обновлён.", headers=login_headers) from None
+        if "error" in reply:
+            raise HTTPException(reply["error"], reply["detail"], headers=login_headers)
+        return JSONResponse(reply, headers=login_headers)
+
+    @app.post(PREFIX + "/telegram/login", dependencies=[Depends(authorize_login)])
+    async def start_telegram_login():
+        return await telegram_login("start")
+
+    @app.get(PREFIX + "/telegram/login/{attempt}", dependencies=[Depends(authorize_login)])
+    async def telegram_login_status(attempt: UUID):
+        return await telegram_login("status", id=str(attempt))
+
+    @app.post(PREFIX + "/telegram/login/{attempt}/password", dependencies=[Depends(authorize_login)])
+    async def telegram_login_password(attempt: UUID, body: LoginPassword):
+        return await telegram_login("password", id=str(attempt), password=body.password.get_secret_value())
+
+    @app.delete(PREFIX + "/telegram/login/{attempt}", dependencies=[Depends(authorize_login)])
+    async def cancel_telegram_login(attempt: UUID):
+        return await telegram_login("cancel", id=str(attempt))
 
     @app.get(PREFIX + "/health")
     def health(db=Depends(database)):
